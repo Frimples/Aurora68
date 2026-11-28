@@ -26,6 +26,7 @@
 #ifndef ALICE68_BTHOST_H
 #define ALICE68_BTHOST_H
 #include <stdint.h>
+#include "pad.h"
 
 #define BT_MAXKEY    6                  /* paired devices */
 #define BT_MAXFOUND  12                 /* scan results */
@@ -127,6 +128,7 @@ struct bt_io {
     void (*kick)(void *ctx, int attempt);                         /* the reset after the firmware went unanswered: unstick the line (may be 0) */
     uint32_t fw_baud;                                             /* the .hcd sent at this speed (the vendor's Update UART Baud Rate,
                                                                      as Linux's hci_bcm and hciattach do); 0: at 115200 */
+    void (*pad)(int slot, const struct pad_state *state);
 };
 
 struct bt_l2ch { uint16_t psm, lcid, rcid; uint8_t state, conf; };
@@ -146,12 +148,15 @@ struct bt_le {
     /* GATT */
     uint8_t g, gi, att_busy;
     uint16_t svc_s, svc_e, cursor, mtu;
-    uint16_t chr_vh[BT_LE_CHARS], chr_uuid[BT_LE_CHARS], chr_cccd[BT_LE_CHARS], chr_ref[BT_LE_CHARS]; uint8_t nchr;
+    uint16_t chr_vh[BT_LE_CHARS], chr_uuid[BT_LE_CHARS], chr_cccd[BT_LE_CHARS], chr_ref[BT_LE_CHARS]; uint8_t nchr, chr_props[BT_LE_CHARS], pad_write_pending;
     uint8_t rep_id[BT_LE_CHARS], rep_type[BT_LE_CHARS];
     uint16_t pm, kb_in, ms_in, map;      /* value handles (0: none) */
     uint8_t boot;                        /* boot protocol in use */
     uint8_t mouse_ok; uint8_t hmouse[40];   /* struct hid_mouse (btle.c), opaque here */
     struct bt_kbmap kbm;
+    struct pad_layout pad_map;
+    struct pad_state pad;
+    int classic_pad, guide_report;
     uint8_t lastbtn;
     uint16_t ci, cl, cto;                /* the link's connection interval (1.25 ms), latency, supervision timeout (10 ms): what
                                             the controller reports at the link's start and at each update (docs/21) */
@@ -263,7 +268,8 @@ struct bt_host {
 void bt_init(struct bt_host *h, const struct bt_io *io, const uint8_t *fw, unsigned fwlen);
 void bt_rx(struct bt_host *h, const uint8_t *p, unsigned n);       /* bytes from the controller */
 void bt_rx_break(struct bt_host *h);                               /* the UART lost bytes (overrun, framing): the packet in hand is cut */
-void bt_poll(struct bt_host *h);                                   /* timers; call often */
+void bt_poll(struct bt_host *h);
+int bt_xbox_rumble(struct bt_host *,int,uint32_t,unsigned);                                   /* timers; call often */
 /* a paired device known from before (cmdline.txt), before or after bt_init */
 int  bt_add_key(struct bt_host *h, const uint8_t addr[6], const uint8_t key[16], uint8_t type, uint32_t kind);
 /* an LE one: identity address and type, LTK, EDIV, Rand, IRK (0: none) */

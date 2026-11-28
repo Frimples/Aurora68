@@ -372,6 +372,17 @@ static void smp_fail(struct bt_host *h, struct bt_conn *c, uint8_t send_reason, 
     say(h, why);
     le_disconnect(h, c, 0x05);
 }
+extern const uint8_t *psmac_bt_host_irk(void) __attribute__((weak));
+static int le_xbox(struct bt_host *h, const uint8_t address[6])
+{
+    struct bt_found *f = found_of(h, address);
+    struct bt_key *k = key_of(h, address);
+    const char *s = f && f->name[0] ? f->name : k ? k->name : "";
+    for (; s[0] && s[1] && s[2] && s[3]; s++)
+        if ((s[0] | 32) == 'x' && (s[1] | 32) == 'b' &&
+            (s[2] | 32) == 'o' && (s[3] | 32) == 'x') return 1;
+    return 0;
+}
 static void smp_start(struct bt_host *h, struct bt_conn *c)
 {
     struct bt_le *l = &c->l;
@@ -381,7 +392,7 @@ static void smp_start(struct bt_host *h, struct bt_conn *c)
     l->preq[2] = 0x00;                               /* no OOB */
     l->preq[3] = (uint8_t)(0x01 | (l->mitm ? 0x04 : 0));   /* bonding, MITM for keyboards (no SC: legacy) */
     l->preq[4] = 16;
-    l->preq[5] = 0x00;                               /* we hand out no keys (our address is public) */
+    l->preq[5] = le_xbox(h, c->addr) && psmac_bt_host_irk && psmac_bt_host_irk() ? 2 : 0;
     l->preq[6] = 0x03;                               /* its LTK (EncKey) and identity (IdKey) */
     l->smp = SM_REQ;
     l->have_sconf = l->have_srand = 0; l->got = 0;
@@ -489,9 +500,20 @@ static void gatt_start(struct bt_host *h, struct bt_conn *c);
 static void smp_keys_check(struct bt_host *h, struct bt_conn *c)
 {
     struct bt_le *l = &c->l;
+    if (!c->encrypted || l->smp != SM_KEYS) return;
     int need_enc = l->rdist & 1, need_id = (l->rdist >> 1) & 1;
     if (need_enc && (l->got & 3) != 3) return;
     if (need_id && (l->got & 12) != 12) return;
+    if (l->preq[5] & l->pres[5] & 2) {
+        const uint8_t *irk = psmac_bt_host_irk ? psmac_bt_host_irk() : 0;
+        if (!irk) { smp_fail(h, c, 0x08, "host identity unavailable"); return; }
+        uint8_t ident[17] = { 0x08 };
+        uint8_t address[8] = { 0x09, 0 };  /* public identity, HCI address byte order */
+        mcpy(ident + 1, irk, 16); mcpy(address + 2, h->bdaddr, 6);
+        smp_send(h, c, ident, sizeof ident);
+        smp_send(h, c, address, sizeof address);
+        lg(h, "%a: host identity distributed over encrypted link", c->addr);
+    }
     l->smp = SM_DONE;
     le_bonded(h, c);
 }
@@ -499,6 +521,7 @@ static void smp_in(struct bt_host *h, struct bt_conn *c, const uint8_t *d, unsig
 {
     struct bt_le *l = &c->l;
     if (!n) return;
+    if (d[0] >= 0x06 && d[0] <= 0x09 && (!c->encrypted || l->smp != SM_KEYS)) return;
     switch (d[0]) {
     case 0x02:                                       /* Pairing Response */
         if (n < 7 || l->smp != SM_REQ) return;
@@ -593,8 +616,7 @@ static void le_enc_change(struct bt_host *h, struct bt_conn *c, uint8_t status, 
     c->encrypted = 1;
     if (l->smp == SM_ENC) {                          /* pairing: its keys come now */
         l->smp = SM_KEYS;
-        if (!l->rdist) { l->smp = SM_DONE; le_bonded(h, c); }
-        else smp_keys_check(h, c);
+        smp_keys_check(h, c);
         return;
     }
     lg(h, "%a: encrypted with its stored key", c->addr);
@@ -684,6 +706,7 @@ static void gatt_start(struct bt_host *h, struct bt_conn *c)
     l->nlog = 0; l->nsvc = l->svci = 0; l->att_err = l->att_err_g = 0; l->map_len = 0; l->nnotify = 0;
     l->up_frames = l->up_att = l->up_other = 0; l->up_last_cid = 0; l->up_last_op = 0;
     l->g = G_MTU; l->nchr = 0; l->pm = l->kb_in = l->ms_in = l->map = 0; l->boot = 0; l->mouse_ok = 0;
+    l->pad_map.n=0;
     mset(&l->kbm, 0, sizeof l->kbm);
     l->mtu = 23;
     uint8_t d[3] = { 0x02, 0, 0 }; put16(d + 1, 247);     /* Exchange MTU */
@@ -697,9 +720,17 @@ static void gatt_up(struct bt_host *h, struct bt_conn *c)
     struct bt_key *k = key_of(h, c->addr);
     uint32_t kind = (l->kb_in || l->kbm.ok ? BTK_KEYBOARD : 0) | (l->ms_in || l->mouse_ok ? BTK_MOUSE : 0);
     if (k && (k->flags & (BTK_KEYBOARD | BTK_MOUSE)) != kind && kind) { k->flags = (k->flags & ~(BTK_KEYBOARD | BTK_MOUSE)) | kind; keys_changed(h); }
+    if (l->pad_map.n && le_xbox(h, c->addr) && l->ci > 9) {
+        uint8_t params[14] = {0};
+        put16(params, c->handle); put16(params + 2, 7); put16(params + 4, 9);
+        put16(params + 8, l->cto >= 10 ? l->cto : 200);
+        cmd(h, C_LE_CONN_UPDATE, params, sizeof params);
+        lg(h, "%a: requesting Xbox input interval 8.75-11.25 ms", c->addr);
+    }
     set_connected(h, c->addr, 1);
     lg(h, "%a connected (LE HID, %s protocol%s%s)", c->addr, l->boot ? "boot" : "report", kind & BTK_KEYBOARD ? ", keyboard" : "", kind & BTK_MOUSE ? ", mouse" : "");
-    say(h, kind & BTK_KEYBOARD ? "keyboard connected" : kind & BTK_MOUSE ? "mouse connected" : "device connected (no keyboard or mouse reports found)");
+    if (l->pad_map.n && h->io->pad) h->io->pad((int)(c-h->conn), &l->pad);
+    say(h, l->pad_map.n ? "gamepad connected" : kind & BTK_KEYBOARD ? "keyboard connected" : kind & BTK_MOUSE ? "mouse connected" : "device connected (no keyboard or mouse reports found)");
 }
 /* after the characteristics and descriptors: boot or report mode */
 static void gatt_choose(struct bt_host *h, struct bt_conn *c)
@@ -720,7 +751,7 @@ static void gatt_choose(struct bt_host *h, struct bt_conn *c)
 static void gatt_mode(struct bt_host *h, struct bt_conn *c)
 {
     struct bt_le *l = &c->l;
-    l->boot = !(l->kbm.ok || l->mouse_ok) && (l->kb_in || l->ms_in) && l->pm;
+    l->boot = !(l->kbm.ok || l->mouse_ok || l->pad_map.n) && (l->kb_in || l->ms_in) && l->pm;
     if (!l->boot && !l->pm) l->kb_in = l->ms_in = 0;          /* boot reports only mean something in boot mode */
     if (l->pm) { uint8_t d[4] = { 0x52, 0, 0, (uint8_t)(l->boot ? 0 : 1) }; put16(d + 1, l->pm); att_send(h, c, d, 4); }   /* Write Command: Protocol Mode */
     l->g = G_CCCD; l->gi = 0;
@@ -747,7 +778,8 @@ static void gatt_map_done(struct bt_host *h, struct bt_conn *c)
     for (unsigned i = 0; i < sizeof l->map_head; i++) l->map_head[i] = i < h->rmap_n ? h->rmap[i] : 0;
     l->mouse_ok = (uint8_t)bt_hid_mouse_parse(h->rmap, (int)h->rmap_n, (struct hid_mouse *)(void *)l->hmouse);
     kb_parse(h->rmap, h->rmap_n, &l->kbm);
-    if (!l->kbm.ok && !l->mouse_ok && !l->kb_in && !l->ms_in && l->svci + 1 < l->nsvc) {
+    pad_parse(&l->pad_map,h->rmap,h->rmap_n);
+    if (!l->pad_map.n && !l->kbm.ok && !l->mouse_ok && !l->kb_in && !l->ms_in && l->svci + 1 < l->nsvc) {
         /* a device with several HID services (a mouse with a vendor one first): the next one */
         l->svci++;
         l->svc_s = l->svcs[l->svci][0]; l->svc_e = l->svcs[l->svci][1];
@@ -811,7 +843,7 @@ static void gatt_rsp(struct bt_host *h, struct bt_conn *c, const uint8_t *p, uns
             if (el == 7 || el == 21) for (unsigned i = 2; i + el <= n; i += el) {
                 uint16_t decl = le16(p + i), vh = le16(p + i + 3);
                 uint16_t uu = el == 7 ? le16(p + i + 5) : le16(p + i + 5 + 12);   /* a 128-bit UUID: its 16-bit part (the base UUID) */
-                if (l->nchr < BT_LE_CHARS) { l->chr_vh[l->nchr] = vh; l->chr_uuid[l->nchr] = uu; l->chr_cccd[l->nchr] = 0; l->chr_ref[l->nchr] = 0; l->rep_id[l->nchr] = 0; l->rep_type[l->nchr] = 0; l->nchr++; }
+                if (l->nchr < BT_LE_CHARS) { l->chr_props[l->nchr]=p[i+2]; l->chr_vh[l->nchr] = vh; l->chr_uuid[l->nchr] = uu; l->chr_cccd[l->nchr] = 0; l->chr_ref[l->nchr] = 0; l->rep_id[l->nchr] = 0; l->rep_type[l->nchr] = 0; l->nchr++; }
                 last = decl;
             }
             if (last >= l->cursor && last < l->svc_e && el) { l->cursor = (uint16_t)(last + 1); att_req3(h, c, 0x08, l->cursor, l->svc_e, 0x2803); return; }
@@ -891,6 +923,8 @@ static void le_notify(struct bt_host *h, struct bt_conn *c, uint16_t hd, const u
     for (; i < l->nchr && !(l->chr_vh[i] == hd && l->chr_uuid[i] == U_REPORT); i++) ;
     if (i == l->nchr) return;
     uint8_t id = l->rep_id[i];
+    if (l->rep_type[i]==1 && pad_le(&l->pad_map,&l->pad,id,v,n) && h->io->pad)
+        h->io->pad(h->cur_conn,&l->pad);
     const struct bt_kbrep *kr = 0;
     for (unsigned q = 0; q < l->kbm.n; q++) if (l->kbm.r[q].id == id && (l->kbm.r[q].nkeys || l->kbm.r[q].bm_n)) kr = &l->kbm.r[q];
     if (kr) {
@@ -926,10 +960,17 @@ static void att_in(struct bt_host *h, struct bt_conn *c, const uint8_t *p, unsig
     if (!n) return;
     uint8_t op = p[0];
     switch (op) {
+    case 0x13:
+        if (c->l.g==G_UP && c->l.pad_write_pending) { c->l.pad_write_pending=0; return; }
+        goto att_response;
     case 0x1b: if (n >= 3) le_notify(h, c, le16(p + 1), p + 3, n - 3); return;                    /* Notification */
     case 0x1d: { uint8_t r = 0x1e; att_send(h, c, &r, 1); if (n >= 3) le_notify(h, c, le16(p + 1), p + 3, n - 3); return; }   /* Indication */
     case 0x02: { uint8_t r[3] = { 0x03, 0, 0 }; put16(r + 1, 247); att_send(h, c, r, 3); return; }   /* its Exchange MTU */
-    case 0x01: case 0x03: case 0x05: case 0x07: case 0x09: case 0x0b: case 0x0d: case 0x13:
+    case 0x01: case 0x03: case 0x05: case 0x07: case 0x09: case 0x0b: case 0x0d:
+    att_response:
+        if (p[0]==1 && n>=5 && p[1]==0x12 && c->l.pad_write_pending && c->l.g==G_UP) {
+            c->l.pad_write_pending=0; return;
+        }
         gatt_rsp(h, c, p, n);
         return;
     default:

@@ -579,6 +579,13 @@ static int file_create(const char *base8, const char *ext3, struct cfile *f)
 static char pair_text[4096]; static uint32_t pair_len; static int pair_state;   /* 0 pending, 1 read, -1 none */
 static char pair_new[4096]; static volatile uint32_t pair_new_len; static volatile int pair_dirty;
 static struct cfile pair_file; static int pair_have;
+/* Loaded once by the card service before paired devices are published. */
+static uint8_t host_irk[16];
+static int host_irk_ready;
+const uint8_t *psmac_bt_host_irk(void)
+{
+    return __atomic_load_n(&host_irk_ready, __ATOMIC_ACQUIRE) ? host_irk : 0;
+}
 static void pairings_load(void)
 {
     pair_have = file_find("pairings.txt", &pair_file) == 0;
@@ -2161,6 +2168,12 @@ static void card_start(void)
       if (ls) { logsave_s = 0; while (*ls >= '0' && *ls <= '9') logsave_s = logsave_s * 10 + (uint32_t)(*ls++ - '0'); }
       logsave_last = ms();
       if (logsave_s && !sd.ro) kprintf("[CARD] the log goes into aurora68.log every %u s (mac.logsave=%u; 0 stops it)\n", logsave_s, logsave_s); }
+    extern int32_t psmac_card_read_file(const char *, uint8_t *, uint32_t);
+    if (psmac_card_read_file("bt-host.id", host_irk, sizeof host_irk) == 16) {
+        unsigned valid = 0;
+        for (unsigned i = 0; i < sizeof host_irk; i++) valid |= host_irk[i];
+        __atomic_store_n(&host_irk_ready, valid != 0, __ATOMIC_RELEASE);
+    }
     pairings_load();
     pram_load();
     macip_load();

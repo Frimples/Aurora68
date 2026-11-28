@@ -73,7 +73,7 @@ struct alice_input_fb {
 };
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */
-enum { ALICE_SRC_USB, ALICE_SRC_TEST, ALICE_SRC_BT0, ALICE_SRC_BT3 = ALICE_SRC_BT0 + 3, ALICE_SRC_REMOTE, ALICE_NSRC };
+enum { ALICE_SRC_USB, ALICE_SRC_TEST, ALICE_SRC_BT0, ALICE_SRC_BT3 = ALICE_SRC_BT0 + 3, ALICE_SRC_REMOTE, ALICE_SRC_PAD, ALICE_NSRC };
 void psmac_input_from(int src, const uint8_t *addr);   /* the next reports are this source's (addr: a Bluetooth device's, or 0) */
 void psmac_input_gone(int src);                 /* that source's keys and buttons let go */
 

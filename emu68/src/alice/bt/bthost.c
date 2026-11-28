@@ -594,10 +594,21 @@ static void hid_check(struct bt_host *h, struct bt_conn *c)
 {
     if (c->hid_up || c->ch[0].state != CH_OPEN || c->ch[1].state != CH_OPEN) return;
     c->hid_up = 1;
-    uint8_t p = 0x70;                                   /* SET_PROTOCOL: boot */
+    struct bt_key *bond = key_of(h, c->addr);
+    struct bt_found *found = found_of(h, c->addr);
+    const char *name = found && found->name[0] ? found->name : bond ? bond->name : "";
+    for (unsigned i=0; name[i] && name[i+1] && name[i+2] && name[i+3]; i++)
+        if ((name[i]|32)=='x' && (name[i+1]|32)=='b' && (name[i+2]|32)=='o' && (name[i+3]|32)=='x') c->l.classic_pad=1;
+    uint8_t p = c->l.classic_pad ? 0x71 : 0x70;                                   /* SET_PROTOCOL: boot */
     l2_send(h, c, c->ch[0].rcid, &p, 1);
     set_connected(h, c->addr, 1);
     struct bt_key *k = key_of(h, c->addr);
+    if (c->l.classic_pad) {
+        lg(h, "%a connected (Xbox, HID report protocol)", c->addr);
+        say(h, "Xbox controller connected");
+        if (h->io->pad) h->io->pad((int)(c-h->conn), &c->l.pad);
+        return;
+    }
     lg(h, "%a connected (HID, boot protocol)", c->addr);
     say(h, k && (k->flags & BTK_KEYBOARD) ? "keyboard connected" : k && (k->flags & BTK_MOUSE) ? "mouse connected" : "device connected");
 }
@@ -627,6 +638,11 @@ static void hid_in(struct bt_host *h, struct bt_conn *c, const uint8_t *p, unsig
     if (n < 2 || p[0] != 0xa1) return;                  /* DATA | Input */
     struct bt_key *k = key_of(h, c->addr);
     h->cur_conn = (int)(c - h->conn);                   /* whose report this is, for the callbacks */
+    if (c->l.classic_pad) {
+        if (pad_classic(&c->l.pad,p[1],p+2,n-2,&c->l.guide_report) && h->io->pad)
+            h->io->pad(h->cur_conn,&c->l.pad);
+        return;
+    }
     if (p[1] == 0x01 && n >= 10) {                      /* boot keyboard */
         if (k) k->flags |= BTK_KEYBOARD;
         mcpy(c->lastkb, p + 2, 8);
@@ -843,7 +859,8 @@ static void le_scan_stop(struct bt_host *h)
     h->le_scanning = 0;
 }
 static void next_name(struct bt_host *h);
-#include "btle.c"                                           /* LE: HID over GATT */
+#include "btle.c"
+#include "xbox_rumble.inc"                                           /* LE: HID over GATT */
 static void next_name(struct bt_host *h)
 {
     for (int i = 0; i < h->nfound; i++) {
@@ -993,6 +1010,7 @@ static void event(struct bt_host *h, const uint8_t *e, unsigned n)
         if (!c) return;
         lg(h, "%a: disconnected (%u: %s)", c->addr, p[3], bt_status_words(p[3]));
         { struct bt_key *k = key_of(h, c->addr); if (k) { k->err_ms = now(h); k->err_what = BT_KE_DISC; k->err_code = p[3]; } }
+        if (h->io->pad && (c->l.classic_pad || c->l.pad_map.n)) h->io->pad((int)(c-h->conn),0);
         if (c->le) le_gone(h, c);
         acl_conn_gone(h, c);
         static const uint8_t up[8];
@@ -1327,6 +1345,10 @@ int bt_pair(struct bt_host *h, const uint8_t a[6])
 {
     if (h->state != BT_READY) return -1;
     struct bt_found *lf = found_of(h, a);
+    struct bt_conn *existing = conn_by_addr(h, a);
+    if (existing && existing->le && (existing->pairing || existing->encrypted || existing->l.rekey))
+        return 0;  /* a second menu or automatic request must not restart discovery */
+    if (h->pairing && !mcmp(h->pair_addr, a, 6)) return 0;
     radio_wake(h, 1, "a pairing");
     if (h->scanning) { cmd(h, C_INQUIRY_CANCEL, 0, 0); h->scanning = 0; }
     if (lf && lf->le) {                                 /* LE: connect, then SMP pairs it (btle.c) */

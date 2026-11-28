@@ -63,7 +63,7 @@ static int keys_seen, kb_seen;
 static void io_kb(void *c, const uint8_t r[8]) { (void)c; (void)r; kb_seen++; }
 static void io_mouse(void *c, int dx, int dy, int w, unsigned b) { (void)c; (void)dx; (void)dy; (void)w; (void)b; }
 static void io_keys(void *c) { (void)c; keys_seen++; }
-static struct bt_io io = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, 0, 0 };
+static struct bt_io io = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, 0, 0, 0 };
 static struct bt_host H;
 
 static uint16_t op_of(unsigned i) { return out[i].b[0] == 1 ? (uint16_t)(out[i].b[1] | out[i].b[2] << 8) : 0; }

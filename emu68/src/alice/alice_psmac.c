@@ -91,6 +91,7 @@ static uint32_t btn_all(void) { return inm_buttons(btn_src, ALICE_NSRC); }
 static const char *src_name(int s, char *t)          /* "USB", "BT1 44:55", "remote" */
 {
     static const char hx[] = "0123456789ABCDEF";
+    if (s == ALICE_SRC_PAD) return "gamepad";
     if (s == ALICE_SRC_USB) return "USB";
     if (s == ALICE_SRC_TEST) return "test";
     if (s == ALICE_SRC_REMOTE) return "remote";
@@ -313,6 +314,9 @@ static void kb_merge_apply(void)
     inm_kb_merge((const uint8_t (*)[8])kb_src, ALICE_NSRC, m);
     kb_apply(m);
 }
+#include "bt/pad.h"
+#include "xbox_bridge.inc"
+
 void frf_native_usb_keyboard_boot_report(const uint8_t report[8])
 {
     inm_kb_set(kb_src[in_src], report);             /* this source's (ErrorRollOver keeps its keys: alice_inmerge.h) */
@@ -1521,6 +1525,10 @@ void psmac_alice_init(uint8_t *win)
     for (uint32_t i = 0; i < sizeof(struct alice_input_ring) / 4; i++) ((volatile uint32_t *)inr)[i] = 0;
     infb = (volatile struct alice_input_fb *)((volatile uint8_t *)inr + ALICE_IN_FB_OFF);
     for (uint32_t i = 0; i < sizeof(struct alice_input_fb) / 4; i++) ((volatile uint32_t *)infb)[i] = 0;
+    _Static_assert(ALICE_IN_FB_OFF+sizeof(*infb)<=0x800 && 0x800+sizeof(*xwin)<=4096,"Xbox input page layout");
+    xwin=(volatile struct xbox_window *)((volatile uint8_t *)inr+0x800);
+    for (unsigned i=0;i<sizeof(*xwin)/4;i++) ((volatile uint32_t *)xwin)[i]=0;
+    xbox_owner=-1; xbox_revision=0; xwin->version=1; xwin->magic=0x58504144u;
     inr->magic = ALICE_IN_MAGIC; inr->version = 1; inr->slots = ALICE_IN_SLOTS;
     /* mac.edgejump=off: the cursor stops at a screen's edge where the neighbour does not touch it, as the ROM
        has it; on, the default, .PiInput takes it onto the neighbour at the same proportion (docs/10, "The edge jump") */

@@ -273,7 +273,17 @@ static void io_keys(void *c) { (void)c; keys_log(); keys_save(); }
 /* the firmware at 921600 baud, as Raspberry Pi OS's hciattach sends it to the 3B's chip (bthost.c after_rom); bt.fwbaud=
    another speed, 0 or 115200 for the old way. A download that fails at the higher speed is tried once more at 115200
    before the chip's own firmware is the last resort (bt_pi_poll, phase 4) */
-static struct bt_io bio = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, io_kick, 921600u };
+#ifdef PSMAC
+extern void psmac_xbox_report(int, const struct pad_state *);
+extern void psmac_xbox_poll(void);
+int psmac_bt_xbox_rumble(int slot,uint32_t motors,unsigned duration) {
+    return bt_xbox_rumble(&bh,slot,motors,duration);
+}
+#define MAC_PAD_REPORT psmac_xbox_report
+#else
+#define MAC_PAD_REPORT 0
+#endif
+static struct bt_io bio = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, io_kick, 921600u, MAC_PAD_REPORT };
 static int slow_retried;
 
 static unsigned put_num(char *t, unsigned k, uint32_t v, int hex);
@@ -746,6 +756,9 @@ void bt_pi_report(void)
 void bt_pi_poll(void)
 {
 #ifdef PSMAC
+    psmac_xbox_poll();
+#endif
+#ifdef PSMAC
     { extern int psmac_bt_testbed_poll(void); if (psmac_bt_testbed_poll()) return; }   /* alice_psmac.c: mac.btsim= owns the board */
 #endif
 #ifdef PSMAC
@@ -850,6 +863,7 @@ void bt_pi_poll(void)
 #ifdef PSMAC
         psmac_boot_mark("Bluetooth: the chip is powered, its start-up begins%s", bh.fw ? (bio.fw_baud ? " (firmware at a higher speed)" : " (firmware at 115200 baud)") : "");
 #endif
+        if (bio.pad) for (int i=0;i<BT_MAXCONN;i++) bio.pad(i,0);
         bt_init(&bh, &bio, bh.fw, bh.fwlen);
         break;
     case 7:                                             /* BT_ON low again, for a fresh start */

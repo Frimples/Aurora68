@@ -238,7 +238,6 @@ cancelled:
 
 | set_addr: a0 -> a record starting with the 8-byte address -> cmd_addr
 set_addr:
-	bsr	bt
 	move.l	(%a0),B_CMD_ADDR(%a1)
 	move.l	4(%a0),B_CMD_ADDR+4(%a1)
 	rts

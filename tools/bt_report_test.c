@@ -30,7 +30,7 @@ static uint32_t io_ms(void *c) { (void)c; return t_ms; }
 static void io_log(void *c, const char *l) { (void)c; (void)l; }
 static void io_kb(void *c, const uint8_t r[8]) { (void)c; memcpy(kb, r, 8); nkb++; last_conn_kb = H.cur_conn; }
 static void io_mouse(void *c, int dx, int dy, int w, unsigned b) { (void)c; ms_dx = dx; ms_dy = dy; ms_w = w; ms_b = b; nms++; last_conn_ms = H.cur_conn; }
-static struct bt_io io = { 0, io_send, 0, io_ms, io_log, io_kb, io_mouse, 0, 0, 0 };
+static struct bt_io io = { 0, io_send, 0, io_ms, io_log, io_kb, io_mouse, 0, 0, 0, 0 };
 
 static const uint8_t combo_map[] = {
     /* the keyboard: report 1, modifiers, a reserved byte, five LEDs out, six keys */
