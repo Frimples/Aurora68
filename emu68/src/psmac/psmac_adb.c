@@ -242,6 +242,7 @@ static struct {
     volatile int vflag;                     /* our shift register interrupt flag */
     int vdue_on; uint64_t vdue;
     int real_busy;                          /* the 68k is taking a byte the real transceiver sent in the idle state */
+    uint64_t real_busy_at;                  /* when it was seen doing so in the idle state */
     int ier_off;                            /* the real chip's shift register interrupt is off (ours to put back) */
     uint64_t idle_since, kick_at, next_kick;
     uint32_t srq_run;                       /* service requests in a row with no virtual device read */
@@ -456,7 +457,7 @@ uint32_t psmac_adb_via_read_post(uint32_t reg, uint32_t r)
         return r;
     case 10:
         if (mx.phase == PH_SUBST && mx.bi < mx.n) return mx.buf[mx.bi];
-        if (mx.phase == PH_REAL && mx.st == 3) mx.real_busy = 1;
+        if (mx.phase == PH_REAL && mx.st == 3) { mx.real_busy = 1; mx.real_busy_at = cnt_now(); }
         return r;
     case 13:
         if (isolated()) {
@@ -465,7 +466,7 @@ uint32_t psmac_adb_via_read_post(uint32_t reg, uint32_t r)
             if (mx.vflag && mx.phase == PH_KICK) mx.kick_seen = 1;
         } else if (r & 4) {
             if (!mx.flag_seen) mx.flag_seen = 1;
-            if (mx.st == 3) mx.real_busy = 1;
+            if (mx.st == 3) { mx.real_busy = 1; mx.real_busy_at = cnt_now(); }
         }
         return r;
     case 14:
@@ -502,6 +503,12 @@ void psmac_adb_service(void)
         if (back) psmac_wire_write(SE_VIA_REG(14), 1, 0x84, 0);
         return;
     }
+    /* A real byte the 68k read in the idle state without leaving it (Linux's via-macii after a time-out of the
+       transceiver's autopoll: the line high, it reads the shift register and stays idle) is over once the 68k has
+       stayed idle a while. Until 28 November 2026 real_busy stayed up until the 68k's next command, and under Linux
+       the Pi's keys waited for the next key of the SE's own keyboard (docs/27); a real byte still waiting is caught
+       by the look at the real flag below. */
+    if (mx.real_busy && mx.phase == PH_REAL && mx.st == 3 && now - mx.real_busy_at > us_ticks(20000)) mx.real_busy = 0;
     if (mx.phase != PH_REAL || mx.st != 3 || !(mx.ier & 4) || mx.real_busy || now < mx.next_kick) return;
     if (now - mx.idle_since < us_ticks(IDLE_US)) return;
     if (!dev_announce(&kb.d, now) && !dev_announce(&ms.d, now)) return;

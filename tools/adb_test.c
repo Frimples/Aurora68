@@ -35,6 +35,7 @@ static struct rdev rk, rm;
 static struct {
     int st, mame_like;
     int hw;                                  /* a real transceiver's idle event: the line low, the autopolled command first (Linux, docs/27) */
+    int hw_timeout, timed_out;               /* and a time-out of its autopoll shown once per idle spell, the line high (Linux's "bus timeout") */
     uint8_t data[8]; int n, pos, line_low, srq;
     int listening, laddr, lreg, ln; uint8_t lb[8];
     int pending;                             /* a byte clocked in the idle state: its data waits for state 1 */
@@ -56,6 +57,7 @@ static void tr_state(int s)
 {
     int old = tr.st;
     tr.st = s;
+    tr.timed_out = 0;
     if (s == 0) {
         if (tr.pending) { tr.line_low = 1; tr.preempted++; rv.ifr |= 4; return; }   /* its own byte first: the command is not sent */
         uint8_t c = rv.sr;
@@ -89,7 +91,10 @@ static void tr_time(void)
     if ((tr.last_cmd & 15) != 0x0c) return;
     int addr = tr.last_cmd >> 4;
     int n = real_talk(addr, 0, tr.data), srq = real_srq(addr);
-    if (!n && !srq) return;
+    if (!n && !srq) {
+        if (tr.hw_timeout && !tr.timed_out) { tr.timed_out = 1; rv.sr = 0xff; tr.line_low = 0; rv.ifr |= 4; }   /* no event to read: Linux stays idle */
+        return;
+    }
     tr.n = n; tr.pos = 0; tr.srq = srq; tr.pending = 1; tr.events++;
     rv.sr = tr.hw ? tr.last_cmd : 0; tr.line_low = tr.hw; rv.ifr |= 4;
 }
@@ -550,14 +555,14 @@ static int lx_req(int reply, int n, uint8_t c0, uint8_t c1, uint8_t c2)
     if (!lx.done) stuck++;
     return lx.rlen;
 }
-static void scene_linux(int with_real)
+static void scene_linux(int with_real, int hw_timeout)
 {
     char t[240];
-#define OK(c, what) do { snprintf(t, sizeof t, "Linux's via-macii (%s): %s", with_real ? "real keyboard and mouse too" : "no real devices", what); ok(c, t); } while (0)
+#define OK(c, what) do { snprintf(t, sizeof t, "Linux's via-macii (%s%s): %s", with_real ? "real keyboard and mouse too" : "no real devices", hw_timeout ? ", idle time-outs shown" : "", what); ok(c, t); } while (0)
     memset(&rv, 0, sizeof rv); memset(&tr, 0, sizeof tr); memset(&mx, 0, sizeof mx); memset(&ct, 0, sizeof ct);
     memset(&kb, 0, sizeof kb); memset(&ms, 0, sizeof ms); memset(&lx, 0, sizeof lx);
     rk.addr = with_real ? 2 : -1; rk.handler = 2; rk.has = 0; rm.addr = with_real ? 3 : -1; rm.handler = 1; rm.has = 0;
-    tr.st = 3; tr.hw = 1; rv.orb = 0x30;
+    tr.st = 3; tr.hw = 1; tr.hw_timeout = hw_timeout; rv.orb = 0x30;
     v_orb = v_ddrb = v_ier = 0; stuck = 0; lin_n = 0;
     adb_mode = 0; psmac_adb_options("mac.board=se mac.adbspeed=100"); psmac_adb_linux();     /* before the 68k's first instruction */
     g_write(2, 0x30); g_write(0, 0x30); g_write(11, 0x0c); g_write(14, 0x84);
@@ -621,6 +626,19 @@ static void scene_linux(int with_real)
         for (int i = 0; i < lin_n; i++) if (lin[i].addr == rk.addr) got++;
         if (!quiet) printf("linux real: %d of 12 from the real keyboard, has %d\n", got, rk.has);
         OK(got == 12 && !rk.has, "the real keyboard's twelve transitions all arrive beside the virtual mouse");
+        /* the real keyboard used last (the host's poll is its address), then the Pi's keyboard alone: the owner's SE
+           with Linux test 2 had those keys only when the real keyboard was used again */
+        rk.has = 1; rk.d[0] = 0x0e; rk.d[1] = 0x8e; lx_run(300000);
+        lin_n = 0;
+        int vk = 0;
+        for (int k = 0; k < 4; k++) {
+            psmac_adb_input(ALICE_IN_KEY, word[k], 1, 0); lx_run(80000);
+            psmac_adb_input(ALICE_IN_KEY, word[k], 0, 0); lx_run(200000);
+        }
+        lx_run(300000);
+        for (int i = 0; i < lin_n; i++) if (lin[i].addr == kb.d.addr) for (int k = 0; k < 2; k++) vk += lin[i].b[k] != 0xff;
+        if (!quiet) printf("linux after the real keyboard: %d of 8 from the virtual keyboard; busy %d\n", vk, mx.real_busy);
+        OK(vk == 8, "after the real keyboard, the Pi's keyboard alone: all eight transitions arrive");
     }
     OK(!tr.unexpected && !stuck, "nothing a transceiver should not see, no interrupt missing");
 #undef OK
@@ -632,8 +650,9 @@ int main(int argc, char **argv)
     scene(1);
     scene(0);
     for (int k = 0; k < 4; k++) scene_aux(k & 1, k >> 1);
-    scene_linux(0);
-    scene_linux(1);
+    scene_linux(0, 0);
+    scene_linux(1, 0);
+    scene_linux(1, 1);
     /* mac.adb=off and auto: nothing exists until the hand-over */
     memset(&mx, 0, sizeof mx); adb_mode = 0; psmac_adb_options("mac.adb=off"); psmac_adb_handoff();
     ok(!psmac_adb_on() && !psmac_adb_takes_input(), "mac.adb=off: never");

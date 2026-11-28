@@ -11,14 +11,22 @@
 #    mac_defconfig with every module switched off, aurora68.config over it, built for m68k -> vmlinux
 # 2. qemu-m68k registered with binfmt_misc (fix-binary flag, so the chroot needs no qemu of its own)
 # 3. debootstrap --arch=m68k from Debian Ports, unstable: a small sysvinit system with openssh-server, ifupdown and
-#    dhcpcd (systemd-standalone-sysusers instead of systemd for their "systemd | systemd-sysusers")
+#    udhcpc (busybox's DHCP client, which ifupdown's "inet dhcp" runs) and ping (systemd-standalone-sysusers instead
+#    of systemd for the "systemd | systemd-sysusers" of openssh-server and ifupdown)
 # 4. the system configured (configure-rootfs.sh): host name, fstab, getty on tty1 and on the serial console, eth0
 #    by DHCP, apt's source, the root password (hashed here, never written in clear or logged)
 # 5. debian.img: a sparse file of IMAGE_SIZE with ext4 on the whole disk, filled with mkfs.ext4 -d (no loop device)
 set -euo pipefail
 
-KERNEL_VERSION=${KERNEL_VERSION:-6.18.65}
-KERNEL_SHA256=${KERNEL_SHA256:-c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d}
+# The kernel: the newest stable release by default; KERNEL_VERSION=6.18.65 (the longterm release test 1 and 2 ran) is
+# the way back. Each version's SHA-256 is pinned here; another version needs KERNEL_SHA256 given with it.
+KERNEL_VERSION=${KERNEL_VERSION:-7.3.6}
+case "$KERNEL_VERSION" in
+    7.3.6)   PINNED_SHA256=8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723 ;;
+    6.18.65) PINNED_SHA256=c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d ;;
+    *)       PINNED_SHA256= ;;
+esac
+KERNEL_SHA256=${KERNEL_SHA256:-$PINNED_SHA256}
 MIRROR=${MIRROR:-https://deb.debian.org/debian-ports}
 SUITE=${SUITE:-unstable}
 IMAGE_SIZE=${IMAGE_SIZE:-2G}
@@ -30,12 +38,13 @@ WORK=${AURORA68_WORK:-/work}
 JOBS=${JOBS:-$(nproc)}
 KEYRING=/usr/share/keyrings/debian-ports-archive-keyring.gpg
 ROOTFS=$WORK/rootfs
-PACKAGES=sysvinit-core,systemd-standalone-sysusers,debian-ports-archive-keyring,ca-certificates,openssh-server,ifupdown,dhcpcd-base,iproute2,netbase,procps,nano,less
+PACKAGES=sysvinit-core,systemd-standalone-sysusers,debian-ports-archive-keyring,ca-certificates,openssh-server,ifupdown,udhcpc,busybox,iputils-ping,iproute2,netbase,procps,nano,less
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run as root (the container does)"
+[ -n "$KERNEL_SHA256" ] || die "KERNEL_VERSION=$KERNEL_VERSION is not one this script pins: give KERNEL_SHA256 with it"
 mkdir -p "$OUT" "$CACHE" "$WORK"
 
 # the root password: one line on standard input, kept in a variable and never echoed
@@ -57,12 +66,19 @@ KSRC=$WORK/linux-$KERNEL_VERSION
 KOUT=$WORK/linux-build
 if [ ! -d "$KSRC" ]; then
     tar -C "$WORK" -xf "$TARBALL"
-    for p in "$SRC"/patches/*.patch; do
-        [ -e "$p" ] || continue
-        echo "patch: $(basename "$p")"
-        patch -d "$KSRC" -p1 --forward < "$p"
-    done
 fi
+# each patch where the release still needs it: applied, already there, or a stop if it fits neither way
+for p in "$SRC"/patches/*.patch; do
+    [ -e "$p" ] || continue
+    if patch -d "$KSRC" -p1 --forward --dry-run -s < "$p" > /dev/null 2>&1; then
+        echo "patch: $(basename "$p")"
+        patch -d "$KSRC" -p1 --forward -s < "$p"
+    elif patch -d "$KSRC" -p1 --reverse --dry-run -s < "$p" > /dev/null 2>&1; then
+        echo "patch: $(basename "$p") is in this tree already"
+    else
+        die "patches/$(basename "$p") does not fit Linux $KERNEL_VERSION"
+    fi
+done
 mkdir -p "$KOUT"
 KMAKE=(make -C "$KSRC" O="$KOUT" ARCH=m68k CROSS_COMPILE=m68k-linux-gnu-)
 "${KMAKE[@]}" -s mac_defconfig
@@ -108,7 +124,9 @@ if [ -e "$ROOTFS" ]; then
     mv "$ROOTFS" "$WORK/rootfs.old.$$"            # a run that stopped half way: start again beside it
 fi
 mkdir -p "$ROOTFS" "$CACHE/debs"
-# systemd-standalone-sysusers satisfies the "systemd | systemd-sysusers" of openssh-server, ifupdown and dhcpcd
+# The DHCP client is udhcpc, not dhcpcd: dhcpcd's privilege separation installs a seccomp filter that kills it with
+# SIGSYS on m68k ("Bad system call", "ifup: failed to bring up eth0" on the owner's SE, Linux test 2, docs/27).
+# systemd-standalone-sysusers satisfies the "systemd | systemd-sysusers" of openssh-server and ifupdown
 # without systemd. debootstrap takes the first alternative of a dependency and adds systemd to its list, which
 # the standalone sysusers conflicts with, so systemd (and its private library) leave the list between the stages.
 debootstrap --foreign --arch=m68k --variant=minbase --keyring="$KEYRING" --cache-dir="$CACHE/debs" \

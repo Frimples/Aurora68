@@ -45,7 +45,7 @@ auto eth0
 iface eth0 inet dhcp
 EOF
 rm -f "$R/etc/resolv.conf"
-: > "$R/etc/resolv.conf"                        # dhcpcd writes the name servers it is given
+: > "$R/etc/resolv.conf"                        # udhcpc writes the name servers it is given (/etc/udhcpc/default.script)
 
 mkdir -p "$R/etc/apt/apt.conf.d"
 cat > "$R/etc/apt/apt.conf.d/90aurora68" <<'EOF'

@@ -159,6 +159,7 @@ Docker Desktop) first" otherwise), asks for root's password twice (or takes `ROO
 3. `debootstrap --foreign --arch=m68k --variant=minbase` from `https://deb.debian.org/debian-ports`, `unstable`, with
    sysvinit-core, openssh-server, ifupdown, dhcpcd-base, ca-certificates, nano, iproute2, netbase, procps, less; then
    the second stage in the chroot;
+   [after Linux test 2 on the SE: udhcpc instead of dhcpcd-base, and iputils-ping; section 8]
 4. `configure-rootfs.sh`: host name, fstab (the root by UUID), getty on tty1 and ttyS0 (the other consoles off),
    eth0 by DHCP, apt's source, root's password as a SHA-512 hash (`openssl passwd -6`, never in clear on disk or in a
    log), `PermitRootLogin yes` unless `AUTHORIZED_KEYS` gave keys;
@@ -271,7 +272,50 @@ card's writer whenever it has grown, at most every ten seconds (with a line sayi
 two parts if it ever is). Tried with an SD card image in the testbed (`CARD=`): `[CARD] linuxcon.log created`, then
 the whole console from head.S's `ABCFGHIJK` to busybox's prompt (8,109 bytes).
 
-## 8. Open
+## 8. The owner's SE, test 2: the SE's keyboard types, the card works; DHCP and the Pi's keyboard did not (28 November 2026)
+
+With test 2 (the owner's own `vmlinux` and `debian.img`) the SE's own ADB keyboard typed properly and root logged in,
+and the card carried frames (`mac8390 slot.D: ... MAC` the WiFi's address; `[AUXNET] 9 sent (0 lost), 180 received`).
+Two faults were left.
+
+**DHCP: "Bad system call".** `dhcpcd-10.5.2 starting`, `Bad system call`, `ifup: failed to bring up eth0`: dhcpcd's
+privilege separation installs a seccomp filter, and on m68k a system call it lets through on other architectures is
+not on its list, so the kernel kills it with SIGSYS. The image now has udhcpc (Debian's package of busybox's client,
+`/usr/sbin/udhcpc` and `/etc/udhcpc/default.script`, which writes `/etc/resolv.conf`) instead of dhcpcd-base; ifupdown's
+`inet dhcp` runs it (`udhcpc -n -p /run/udhcpc.eth0.pid -i eth0`, read from the m68k ifupdown binary of the day), and the
+same busybox client got its lease in every testbed run above. `iputils-ping` is added. `CONFIG_SECCOMP` stays in the
+kernel: with dhcpcd gone nothing in the image is known to trip over it, and taking it away would make every program that
+asks for a filter take its error path instead, which is not better tested. The owner rebuilds `debian.img`; the build's
+cache volume keeps only downloads, so the new package list is used as it is (debootstrap fetches what it lacks).
+
+**The Pi's keyboard only with the SE's keyboard.** USB keys appeared in a burst when a key of the SE's own keyboard
+was pressed (`12 service requests, 41 autopolls ... 391 events of their own ... 128 commands`). The cause, as the host
+model shows it: Linux's driver meets a time-out of the transceiver's autopoll in the idle state (an interrupt with the
+line high), reads the shift register and stays idle. The multiplexer took that read for the start of a real byte's
+transfer (`real_busy`) and raised no event of its own until the 68k's next command, which only the real keyboard's next
+key brought. Now a real byte read in the idle state counts as over once the 68k has stayed idle for 20 ms (a byte still
+waiting is caught by the look at the real chip's flag that precedes every event). The host model's transceiver can
+show those time-outs now; with them and the old file, "root" typed on the Pi's keyboard after the real keyboard's last
+key never arrives (`busy 1`), with the new one all eight transitions do (105 checks, 0 failed). In the MAME SE, whose
+transceiver model shows such time-outs too, the Pi's keyboard now types under Linux: the word "virtual" and Return from
+`mac.inputtype=` all reached the shell (16 keys delivered, 15 autopolls, 1 service request), where test 2's kernel had
+delivered none. MAME's own keyboard is still no measure there: its model drops a report when a command comes first, and
+Linux's twenty commands a second there lost the release of its "a" (repeated by Linux) and its "b" and "c".
+Linux's address resolution, from that run's trace: the real keyboard and mouse were moved to 15 and 14 by "move if no
+collision", the virtual ones (collided) stayed at 2 and 3 and answer there (`talk 2f ... the virtual device answers
+62 02`), as the owner's log has them.
+
+**Linux 7.3.6.** The owner asked for the newest stable release while the image is rebuilt anyway: 7.3.6 (kernel.org,
+23 November 2026), pinned by its SHA-256 (`8183d475...`), with `KERNEL_VERSION=6.18.65` one setting away (both pinned in
+`build-in-container.sh`). 7.3.6 still has the `vdso/math64.h` fault (the same error without the patch), so the patch
+stays; the script now applies a patch only where it fits and says so where it is already in the tree. The configuration
+carried forward with `olddefconfig` keeps every option the script checks; the differences are new defaults (IPv6 tunnel
+and FOU options, `IO_URING_BPF`) and the CLUT224 logo gone from the list. Built here with the script's step 1 (7,452,360
+bytes; 7.3.6's text is 4.5 MB against 4.3 MB): on the solo board with the simulated WiFi it boots to busybox from the
+virtual disk, `mac8390` with the WiFi's address, `udhcpc: lease of 192.168.68.2`, 3 of 3 pings; on the MAME SE the same
+over the wired path, and the typing above.
+
+## 9. Open
 
 - The second stage's speed, and the disk's: every pseudo-DMA access of the 5380 is an abort (section 6); not measured
   on a Pi. The stop of section 6's first try.

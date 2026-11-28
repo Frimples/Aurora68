@@ -18,6 +18,8 @@
 #                       container on standard input, hashed there, and never written in clear or logged
 #   AUTHORIZED_KEYS     a file of SSH public keys for root (then root logs in over SSH with a key only)
 #   JOBS                parallel jobs for the kernel build (default: the container's processors)
+#   KERNEL_VERSION      the Linux release (default 7.3.6, the newest stable one on 28 November 2026; 6.18.65, the
+#                       longterm release of Linux tests 1 and 2, is pinned too); another needs KERNEL_SHA256
 #
 # Output: vmlinux (the kernel), debian.img (sparse), README.txt (what to copy where and the cmdline.txt line),
 # and vmlinux.config / System.map for reference. A cache volume (aurora68-linux-cache) keeps the kernel's source
@@ -92,10 +94,12 @@ echo "starting the build: the kernel (minutes), then Debian's second stage under
 printf '%s\n' "$ROOT_PASSWORD" | docker run --rm -i --privileged \
     -v "$HERE":/aurora68:ro -v "$OUT":/out -v "$CACHE_VOLUME":/cache ${KEYS_ARGS[@]+"${KEYS_ARGS[@]}"} \
     -e IMAGE_SIZE="$IMAGE_SIZE" -e AURORA68_HOSTNAME="$AURORA68_HOSTNAME" ${JOBS:+-e JOBS="$JOBS"} \
+    ${KERNEL_VERSION:+-e KERNEL_VERSION="$KERNEL_VERSION"} ${KERNEL_SHA256:+-e KERNEL_SHA256="$KERNEL_SHA256"} \
     "$BUILDER" bash /aurora68/build-in-container.sh
 unset ROOT_PASSWORD
 
 # ---- what to do with it --------------------------------------------------------------------------------------
+KERNEL_LABEL=${KERNEL_VERSION:-7.3.6 (the default)}
 cat > "$OUT/README.txt" <<EOF
 Aurora68: Debian m68k (unstable, Debian Ports) with Linux, built $(date +%Y-%m-%d) by tools/linux/build-debian-image.sh
 =============================================================================================================
@@ -125,7 +129,8 @@ The files
    serial console (the SE's modem port, 9600 baud), or over SSH: the system asks DHCP for its address, which
    'ip addr' shows. Host name: $AURORA68_HOSTNAME.
 
-What is in it: sysvinit (not systemd), openssh-server, ifupdown with dhcpcd, ca-certificates, nano, iproute2.
+What is in it: sysvinit (not systemd), openssh-server, ifupdown with udhcpc (busybox's DHCP client), ping,
+ca-certificates, nano, iproute2. Linux $KERNEL_LABEL.
 More with 'apt install' (slowly: a 68030 at work). The kernel has everything built in and uses no modules.
 To build again with other settings: tools/linux/build-debian-image.sh again (the cache keeps the downloads).
 EOF
