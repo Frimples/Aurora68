@@ -23,7 +23,7 @@ cat > "$R/etc/hosts" <<EOF
 EOF
 
 cat > "$R/etc/fstab" <<EOF
-# Aurora68: the whole virtual SCSI disk is the root file system (no partition table). The kernel mounts it
+# Aurora68: the whole disk (the virtio disk, or the virtual SCSI disk) is the root file system (no partition table), found by UUID. The kernel mounts it
 # read-write (rw on its command line), so it is not checked at boot: fsck it from another system now and then.
 UUID=$UUID  /     ext4   defaults,noatime,errors=remount-ro  0  0
 proc  /proc  proc   defaults                        0  0
@@ -53,6 +53,13 @@ cat > "$R/etc/apt/apt.conf.d/90aurora68" <<'EOF'
 APT::Install-Recommends "false";
 APT::Install-Suggests "false";
 EOF
+
+# the locale: C.UTF-8, which is built into libc (no locales package, no locale-gen on a 68030). SSH clients send
+# their own LANG (macOS's Terminal sends en_AU.UTF-8 and the like), which this system does not have, and perl
+# (apt's scripts) then warns "Setting locale failed" at every package: sshd takes no locale from the client.
+mkdir -p "$R/etc/default"
+echo 'LANG=C.UTF-8' > "$R/etc/default/locale"
+[ -f "$R/etc/ssh/sshd_config" ] && sed -i -e 's/^AcceptEnv LANG LC_\*/#&/' "$R/etc/ssh/sshd_config"
 
 # root's password: the hash only, put in place with sed; the file is not printed
 HASH=$(cat "$HASHFILE")

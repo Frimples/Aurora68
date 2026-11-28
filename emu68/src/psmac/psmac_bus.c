@@ -1168,6 +1168,7 @@ uint32_t psmac_io_read(uint32_t addr, int size)
 {
     struct psmac_reply r;
     { extern int psmac_etalk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v = 0; if (addr >= 0xF0000000u && psmac_etalk_access(addr, size, 0, 0, &v)) return v; }   /* the A/UX network card (psmac_etalk.c) */
+    { extern int psmac_vblk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v = 0; if ((addr >> 24) == 0xFBu && psmac_vblk_access(addr, size, 0, 0, &v)) return v; }   /* Linux's virtio disk (psmac_vblk.c) */
     if (psmac_board_se) { uint32_t v = 0; if (psmac_se_access(addr, size, 0, 0, &v, 0)) return v; }
     xfer(PSMAC_OP_READ, size, 0, addr, 0, &r);
     return rbv_merge_read(addr, size, r.data);
@@ -1175,6 +1176,7 @@ uint32_t psmac_io_read(uint32_t addr, int size)
 void psmac_io_write(uint32_t addr, int size, uint32_t data, int posted)
 {
     { extern int psmac_etalk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v; if (addr >= 0xF0000000u && psmac_etalk_access(addr, size, 1, data, &v)) return; }
+    { extern int psmac_vblk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v; if ((addr >> 24) == 0xFBu && psmac_vblk_access(addr, size, 1, data, &v)) return; }
     if (psmac_board_se) { uint32_t v; if (psmac_se_access(addr, size, 1, data, &v, posted)) return; }
     rbv_snoop_write(addr, size, data);
     xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);

@@ -589,7 +589,15 @@ uint8_t *psmac_mmu_ram_ptr_fc(uint32_t logical, int fc)
 static uint32_t full_l2p(uint32_t logical, int *valid);
 uint32_t psmac_mmu_l2p(uint32_t logical, int *valid)
 {
-    if (unlikely(psmac_mmu_full) && translate_on) return full_l2p(logical, valid);
+    /* mac.mmu=full: the 68030's TC, not translate_on, which views_update leaves at 0 while it refuses a configuration.
+       Linux runs its kernel that way until its first process: TC enabled with SRE and the SRP, CRP still 0 (refused
+       as "not a valid configuration"), and an ioremap()ed page then has its physical address only in the tables. Its
+       emulated accesses went to the logical address until 28 November 2026 (Linux's virtio disk, psmac_vblk.c). */
+    if (unlikely(psmac_mmu_full)) {
+        if (mmu.tc & 0x80000000u) return full_l2p(logical, valid);
+        *valid = 1;
+        return logical;
+    }
     if (!translate_on || !l2p) { *valid = 1; return logical; }
     uint32_t idx = (is_bits ? (logical & ((1u << (32 - is_bits)) - 1)) : logical) >> 12;
     uint32_t e = l2p[idx];

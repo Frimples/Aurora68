@@ -114,13 +114,15 @@ The files
 
 2. In cmdline.txt (one line), keep your board, network and other options and add:
 
-     mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/sdb rw console=tty0 console=ttyS0"
+     mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/vda rw console=tty0 console=ttyS0"
 
-   For an SE whose own hard disk is at SCSI ID 0 the Debian disk is ID 1, and Linux names the disks by ID: the
-   SE's disk is sda and Debian's sdb. Without an internal disk use scsi.disk=debian.img:0 and root=/dev/sda.
+   Aurora68 gives Linux the scsi.disk= image as its fast virtio disk, /dev/vda, whatever the SCSI ID (pick one the
+   SE's own disk does not use: its disk is usually ID 0). With mac.linuxdisk=off the image is a SCSI disk again,
+   slower, named by ID (the SE's own disk sda, Debian's sdb); an older kernel8.img (before Linux test 4) knows only
+   that way, and root=/dev/sdX is turned into root=/dev/vda for you while the virtio disk is offered.
    A whole line for the SE, with your own values in place of the capitals:
 
-     enable_cache mac.board=se mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/sdb rw console=tty0 console=ttyS0" eth=on bt=on wifi.country=XX wifi.ssid="YOURSSID" wifi.psk=YOURPASSWORD mac.logsave=10
+     enable_cache mac.board=se mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/vda rw console=tty0 console=ttyS0" eth=on bt=on wifi.country=XX wifi.ssid="YOURSSID" wifi.psk=YOURPASSWORD mac.logsave=10
 
    mac.linuxscreen=hdmi puts Linux's console on the HDMI screen (with mac.hdmi=screen) instead of the SE's.
    Take mac.linux= out again and the Macintosh starts as before.

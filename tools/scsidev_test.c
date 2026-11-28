@@ -444,6 +444,25 @@ static void se(void)
     printf("SE board: the virtual disk at ID 5\n");
     test_disk(5, 0, card_img, card_secs);
     test_disk(5, 1, card_img, card_secs);
+    printf("SE board: the disk at ID 5 as Linux's virtio disk (psmac_vblk.c)\n");
+    {
+        uint64_t bytes = 0; int wr = 0;
+        OK(psmac_scsidev_disk_find("other.hda", &bytes, &wr) == 5 && bytes == (uint64_t)card_secs * 512 && wr, "other.hda found at ID 5, its size, writable");
+        OK(psmac_scsidev_disk_find("", &bytes, &wr) == 4, "no name: the lowest disk's ID (4)");
+        OK(psmac_scsidev_disk_find("nothere.img", &bytes, &wr) < 0, "an image that is not a disk: -1");
+        static uint8_t buf[8 * 512];
+        for (int i = 0; i < 512; i++) card_img[100 * 512 + i] = (uint8_t)(i * 7);
+        OK(psmac_scsidev_disk_rw(5, 0, 100, 8, buf) && !memcmp(buf, card_img + 100 * 512, 8 * 512), "8 sectors read through the image's own path");
+        memset(buf, 0xa5, 512);
+        OK(psmac_scsidev_disk_rw(5, 1, 200, 1, buf) && card_img[200 * 512] == 0xa5 && card_img[200 * 512 + 511] == 0xa5, "a sector written through it");
+        OK(!psmac_scsidev_disk_rw(5, 0, (uint64_t)card_secs - 1, 2, buf), "a read past the end refused");
+        psmac_scsidev_hide("other.hda");
+        OK(select_id(5, 0) == 0, "hidden: ID 5 is not answered (the real bus has nobody there)");
+        psmac_scsidev_hide("");
+        OK(select_id(5, 0) == 1 && psmac_scsidev_local(), "shown again: ID 5 answers here");
+        f_sel_id = -1;
+        test_disk(5, 0, card_img, card_secs);
+    }
     printf("SE board: a virtual disk asked for at ID 4, where a real device answers\n");
     quiet = 0;
     OK(select_id(4, 0) == 1 && !psmac_scsidev_local(), "ID 4's first selection: the real device answers on the real bus");

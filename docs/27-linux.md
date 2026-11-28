@@ -39,7 +39,8 @@ and `bootinfo-mac.h`, `arch/m68k/kernel/setup_mm.c`), the source tree the build 
 Options: `mac.linux=NAME` (the ELF, `vmlinux`, in the card's root; a name with a `/` is a host file in the testbed,
 through semihosting), `mac.linuxargs=...` (Linux's command line, quotes around spaces; default
 `root=/dev/sda rw console=tty0`), `mac.linuxinitrd=NAME` (an initramfs, put at the top of memory and named in
-`BI_RAMDISK`), `mac.linuxscreen=se|hdmi`, `mac.scclog=on|off` (below). `mac.mmu=full` is required, and the SE or solo
+`BI_RAMDISK`), `mac.linuxscreen=se|hdmi`, `mac.scclog=on|off` (below), `mac.linuxdisk=NAME|off` (the disk image
+Linux gets as its virtio disk, `/dev/vda`: by default the first `scsi.disk=` image; section 10). `mac.mmu=full` is required, and the SE or solo
 board: otherwise one `[LINUX]` line says why and the IIci ROM starts as usual.
 
 1. In `psmac_setup_memory`, while core 0 still has the card (before the mailbox and core 3): the file is read into the
@@ -331,10 +332,86 @@ long `udelay()` spins, which stays correct because it spins in the same loop.
 
 Not yet reported: the Pi's USB and Bluetooth keyboards at the console without the SE's keyboard (section 8's change).
 
-## 10. Open
+## 10. The virtio disk: Linux's disk without the 5380 (`emu68/src/psmac/psmac_vblk.c`, 28 November 2026)
 
-- The second stage's speed, and the disk's: every pseudo-DMA access of the 5380 is an abort (section 6); not measured
-  on a Pi. The stop of section 6's first try.
+**The baseline.** On the owner's SE with test 3 (Linux 7.3.6, root on `/dev/sda`, the image through the 5380):
+`dd if=/dev/sda of=/dev/null bs=64k count=256 iflag=direct` read 16 MiB in 9.93 s (1.7 MB/s); `dd if=/dev/zero
+of=/root/ddtest bs=64k count=256 conv=fsync` wrote 16 MiB in 17.6 s (952 kB/s). The same day the Pi's USB keyboard
+typed at the console with no key of the SE's pressed (section 8's change, confirmed; the Bluetooth keyboard not yet
+reported). Section 6 had shown where a SCSI disk's time goes: every long of every sector is a write or read of the
+pseudo-DMA window, one abort of the 68k's each, 128 for a sector.
+
+**The device.** Linux has a disk driver that needs no chip: `virtio_blk` over `virtio_mmio`, whose device the command
+line can name (`virtio_mmio.device=SIZE@BASE:IRQ`, `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES`; upstream code, no patch).
+The driver puts a request's buffers in a ring in its own memory and writes one register; `psmac_vblk.c` then copies
+the whole request between the image and the 68k's memory through the SCSI disk's own path (`psmac_scsidev_disk_rw`:
+the card's cache, an image in memory, or a host file in the testbed) and raises the slot's interrupt. A 128 KiB request
+costs a handful of traps instead of 32,768.
+- Registers at $FB000000, 512 bytes, the virtio-mmio layout of virtio 1.x (version 2). Linux's `readl` and `writel`
+  are little-endian on m68k (`in_le32`, `out_le32`): a register's bytes lie in address order, lowest first, which the
+  file builds per byte, so byte, word and long reads of the configuration space all come out right.
+- One queue of 256 entries, the split ring, little-endian (`VIRTIO_F_VERSION_1`); `SEG_MAX` 126 and `INDIRECT_DESC`
+  so that a request of up to 504 KiB takes one ring entry; `RO` for an image that may not be written. Requests IN,
+  OUT, FLUSH (nothing to do: the card's cache writes back on its own, as after the SCSI disk's SYNCHRONIZE CACHE) and
+  GET_ID; anything else UNSUPP. The work is done at the write of QueueNotify, on the 68k's core: one 68k, waiting.
+- The interrupt: slot $B's bit in the RBV's slot registers (`own_slot_irq`, beside the A/UX network card's and the HDMI
+  card's), Linux's `IRQ_NUBUS_B`, 58. Slot $B is free on every board Linux starts on (9 the Pi's card, $A HDMI, $C the
+  video card, $D the network or PC card, $E the Apple II card) and a IIci has no such slot; Linux's NuBus scan reads
+  the slot's top bytes, which stay as they were: no card.
+- Only with `mac.linux=`. The image is `mac.linuxdisk=NAME`, by default the first `scsi.disk=` image; `mac.linuxdisk=off`
+  leaves the SCSI disk as before. While the device is offered (`psmac_linux.c`, `linux_disk_args`) its
+  `virtio_mmio.device=512@0xfb000000:58` goes on Linux's command line, `root=/dev/sdX` becomes `root=/dev/vda` (any
+  letter: the virtio disk is the only one), and the image is not answered as a SCSI target (`psmac_scsidev_hide`): one
+  ext4 file system behind two writable disks would be one mount or fsck away from harm. The owner's `cmdline.txt` of
+  test 3 works unchanged. The image's fstab names the root by UUID, so it does not care either.
+- The kernel: `CONFIG_VIRTIO_MMIO`, `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` and `CONFIG_VIRTIO_BLK` in
+  `tools/linux/aurora68.config` (and in the build script's checks); the SCSI driver stays for `mac.linuxdisk=off`.
+  40 KB more kernel.
+
+**A fault of the MMU's on the way.** The first run said `virtio-mmio: Wrong magic value 0xffffffff!`. The register
+read had never reached the board layer: `ioremap()` gave Linux $D00C0000, mapped to $FB000000 by an early-termination
+descriptor, and the walk said so (`valid pa fb000000`), but the abort handler's logical-to-physical step
+(`psmac_mmu_l2p`) returned the logical address because `translate_on` was 0. `views_update` leaves it there while it
+refuses a configuration, and Linux's kernel runs until its first process with TC enabled, SRE and the SRP, and CRP
+still 0, which it refuses as "not a valid configuration" (two lines in every Linux log). Every emulated access through
+the tables went to the logical address in that window; everything Linux had touched so far was mapped one to one (its
+I/O through TT1 and `mmu_map_eq`), so nothing showed. With `mac.mmu=full` the step now follows the 68030's TC (enabled:
+the walk, through the soft TLB; off: the identity). Under A/UX, whose configuration is accepted, nothing changes.
+
+**In the testbed** (solo board, QEMU, 64 MiB, the busybox disk of section 3 as `scsi.disk=...:1` with a blank disk at
+ID 0, `mac.linuxargs="root=/dev/sdb ..."` as the owner's would be): `root=/dev/sdb becomes root=/dev/vda`,
+`virtio_blk virtio0: [vda] 131072 512-byte logical blocks`, ext4 mounted from vda, `/proc/interrupts` 163 on 58
+(virtio0) and none on 19 (the 5380). Reads of the block device with the page cache dropped and a 16 MiB write with
+fsync (busybox's `dd` has no `iflag=direct`; times from `/proc/uptime`):
+
+| 16 MiB, QEMU guest seconds | virtio `/dev/vda` | SCSI `/dev/sdb` (`mac.linuxdisk=off`) |
+|---|---|---|
+| read, first try | 5.84 s | 52.00 s |
+| read, second try | 5.82 s | 51.81 s |
+| write, `conv=fsync` | 12.97 s | 64.43 s |
+
+QEMU's times are the 68k's own work more than the disk's (the JIT at 4 to 5 MIPS under TCG copies every byte from the
+page cache to `dd`), so they say less about the Pi than the ratio does: about 9 times for reads and 5 for writes here.
+One thing the trace (`mac.vblktrace=N`, the first N requests in the log) showed: the buffered read of the block device
+moved 55 MB from the image for 16 MiB asked, in requests that grew to 3 MB of one physically contiguous buffer
+(Linux's readahead of large folios, with no size limit offered by the device); the SCSI disk, whose requests the
+driver caps, read what was asked. Reads with `iflag=direct`, as the owner measures, have no readahead, and files read
+through ext4 keep the 128 KiB window; if it shows on the Pi, `VIRTIO_BLK_F_SIZE_MAX` would cap the requests. Afterwards on the host `e2fsck -fn` found the
+file system clean and a 2,000-line file written under Linux had the same MD5 sum on both sides. The native SCSI tests
+(`tools/scsidev_test.c`) check the new image calls (find, read, write, refusal past the end) and that a hidden image's
+ID goes unanswered (370 checks on the SE run). Mac OS on the solo board, without `mac.linux=`: the Finder at 25.1 s as before, no `[VBLK]` line.
+
+**The image's locale.** Over SSH from the owner's Mac, perl (apt's scripts) warned "Setting locale failed" at every
+package: macOS's ssh sends the client's `LANG` (an `en_AU.UTF-8` one), which Debian's sshd accepts (`AcceptEnv LANG
+LC_*`) and the image does not have. `configure-rootfs.sh` now sets `/etc/default/locale` to `LANG=C.UTF-8` (built into
+libc: no locales package, no `locale-gen` on a 68030) and comments the `AcceptEnv` line out. On an existing image the
+same by hand: `echo LANG=C.UTF-8 > /etc/default/locale`, `#` before `AcceptEnv` in `/etc/ssh/sshd_config`,
+`/etc/init.d/ssh restart`.
+
+## 11. Open
+
+- The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a
+  millisecond each, section 6) remain. The stop of section 6's first try.
 - `[PSMAC:MMU] fault at ... not delivered as a bus error: not translated code` lines while user programs run: the code
   cache's checksum (`CalcCRC32`, after Linux's cache clears bump the epoch) reading a block's page that Linux has
   since unmapped. The block then fails its check and is dropped, which is what should happen; the lines are noise,
@@ -350,8 +427,10 @@ Not yet reported: the Pi's USB and Bluetooth keyboards at the console without th
 - Restart: Linux's `reboot` jumps into the IIci ROM, which starts Mac OS; `mac.linux=` takes effect at the next start
   of the Pi.
 - On the real SE: Debian to its login prompt (section 7), the SE's keyboard (section 8), Linux 7.3.6 with DHCP, IPv6,
-  SSH and apt over the Pi's WiFi in the shared mode (section 9). The Pi's keyboards at the console are for the owner
-  to report.
+  SSH and apt over the Pi's WiFi in the shared mode (section 9), the USB keyboard at the console (section 10). The
+  Bluetooth keyboard, and the virtio disk's speed on the Pi (test 4), are for the owner to report.
+- `views_update` refuses Linux's early MMU configuration (CRP 0 with SRE): harmless since the abort path follows TC
+  (section 10), but a real 68030 accepts it, and the views are not rebuilt until the first process loads CRP.
 - Typing under Linux in the MAME SE: MAME's transceiver model is not the one Linux's driver expects (section 7).
 - The root device's name depends on the SCSI IDs: Linux names disks in ID order, so with the SE's own disk at ID 0 the
   Debian disk is `sdb`. A partition table and `root=PARTUUID=` would not care; the owner asked for ext4 on the whole

@@ -147,6 +147,13 @@ int psmac_scsidev_id_taken(int id) { return id >= 0 && id < NID && dev[id].cfg; 
 int psmac_scsidev_configured(void) { for (int i = 0; i < NID; i++) if (dev[i].cfg) return 1; return 0; }
 int psmac_scsidev_cd_id(void) { for (int i = 0; i < NID; i++) if (dev[i].cfg && dev[i].type == PSMAC_SCSI_TYPE_CDROM) return i; return -1; }
 
+/* Linux's virtio disk (psmac_vblk.c): the image it serves is not answered as a SCSI target as well, so that Linux has
+   one way to it only (two devices of one ext4 file system, both writable, would be one fsck or mount away from harm) */
+static char hide_name[128];
+static int seq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static int hidden(int i) { return hide_name[0] && dev[i].name[0] && seq(dev[i].name, hide_name); }
+void psmac_scsidev_hide(const char *name) { scopy(hide_name, name, sizeof hide_name); }
+
 /* one NAME[:ID] word; the ID is the digits after the last ':' */
 static void parse_word(const char *w, unsigned len, int type, int def_id)
 {
@@ -315,6 +322,33 @@ static int store_io(struct sdev *d, int write, uint64_t sec, uint32_t n, uint8_t
     if (d->card) return psmac_card_img_io(d->card - 1, write, (uint32_t)sec, n, buf, 1) == (int)n;
     if (d->fd < 0 || psmac_sh_seek(d->fd, sec * 512u) < 0) return 0;
     return write ? psmac_sh_write(d->fd, buf, n * 512u) : psmac_sh_read(d->fd, buf, n * 512u);
+}
+
+/* Linux's virtio disk (psmac_vblk.c, core 0): the hard disk holding image name (the lowest ID's when name is empty), once
+   the card has looked for it: its ID, size and whether it may be written, or -1 */
+int psmac_scsidev_disk_find(const char *name, uint64_t *bytes, int *writable)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        int waiting = 0;
+        for (int i = 0; i < NID; i++) {
+            struct sdev *d = &dev[i];
+            if (d->type != PSMAC_SCSI_TYPE_DISK || !d->name[0] || (name && name[0] && !seq(d->name, name))) continue;
+            if (__atomic_load_n(&d->present, __ATOMIC_ACQUIRE)) { *bytes = d->bytes; *writable = d->writable; return i; }
+            if (__atomic_load_n(&d->waiting, __ATOMIC_ACQUIRE)) waiting = 1;
+        }
+        if (!waiting || pass) break;
+        psmac_card_scan_wait();                 /* the card's first look, as a selection waits for it */
+    }
+    return -1;
+}
+/* n sectors from sec of that disk into buf (or from buf): 1 done, 0 not */
+int psmac_scsidev_disk_rw(int id, int write, uint64_t sec, uint32_t n, uint8_t *buf)
+{
+    if (id < 0 || id >= NID) return 0;
+    struct sdev *d = &dev[id];
+    if (!d->present || (write && !d->writable) || sec + n > d->bytes / 512u) return 0;
+    if (d->ram && psmac_card_need(d->ram + sec * 512u, n * 512u)) return 0;   /* an image in memory still coming in from the card */
+    return store_io(d, write, sec, n, buf) != 0;
 }
 
 /* ==== the 5380 and the target behind it ======================================================= */
@@ -822,7 +856,7 @@ static void try_select(void)
     for (int i = 0; i < 7; i++) if (n.odr & (1u << i)) sel_seen[i]++;
     first_wait();
     for (int i = 0; i < 7; i++) {
-        if (!(n.odr & (1u << i)) || !__atomic_load_n(&dev[i].present, __ATOMIC_ACQUIRE) || dev[i].disabled) continue;
+        if (!(n.odr & (1u << i)) || !__atomic_load_n(&dev[i].present, __ATOMIC_ACQUIRE) || dev[i].disabled || hidden(i)) continue;
         connect(i);
         return;
     }
@@ -964,7 +998,7 @@ void psmac_scsidev_bus_empty(int empty)
 static int virtual_target(void)
 {
     for (int i = 0; i < 7; i++)
-        if ((n.odr & (1u << i)) && (dev[i].present || dev[i].waiting) && !dev[i].disabled) return i;
+        if ((n.odr & (1u << i)) && (dev[i].present || dev[i].waiting) && !dev[i].disabled && !hidden(i)) return i;
     return -1;
 }
 /* the registers as the Mac writes them, without anything happening: the real chip does the work */
@@ -1063,7 +1097,7 @@ void psmac_scsidev_report(void)
         struct sdev *d = &dev[i];
         if (!d->present && !d->cfg) continue;
         kprintf("[SCSI]   ID %d %s %s%s: %u selections, %u commands (%u not supported), %u sectors read, %u written, %u-byte blocks%s%s\n", i, kind(d), d->name[0] ? d->name : "(no CD)",
-                d->disabled ? " (OFF: a real device has this ID)" : "", d->sel, d->cmds, d->unknown, d->reads, d->writes, d->bsize,
+                d->disabled ? " (OFF: a real device has this ID)" : hidden(i) ? " (Linux's virtio disk: not a SCSI target)" : "", d->sel, d->cmds, d->unknown, d->reads, d->writes, d->bsize,
                 d->type == PSMAC_SCSI_TYPE_CDROM ? (d->medium ? ", CD in" : ", no CD") : "", d->waiting ? ", waiting for the card" : "");
     }
     static uint32_t shown;

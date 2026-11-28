@@ -87,7 +87,7 @@ sed -i 's/^\(CONFIG_[A-Za-z0-9_]*\)=m$/# \1 is not set/' "$KOUT/.config"
 KCONFIG_CONFIG="$KOUT/.config" "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KOUT" "$KOUT/.config" "$SRC/aurora68.config" > /dev/null
 "${KMAKE[@]}" -s olddefconfig
 missing=""
-for opt in M68030 MAC SCSI BLK_DEV_SD MAC_SCSI EXT4_FS MAC8390 ADB ADB_MACII INPUT_ADBHID FB_MAC FRAMEBUFFER_CONSOLE \
+for opt in M68030 MAC SCSI BLK_DEV_SD MAC_SCSI VIRTIO_MMIO VIRTIO_MMIO_CMDLINE_DEVICES VIRTIO_BLK EXT4_FS MAC8390 ADB ADB_MACII INPUT_ADBHID FB_MAC FRAMEBUFFER_CONSOLE \
            SERIAL_PMACZILOG SERIAL_PMACZILOG_CONSOLE DEVTMPFS DEVTMPFS_MOUNT UNIX INET PACKET; do
     grep -q "^CONFIG_$opt=y" "$KOUT/.config" || missing="$missing $opt"
 done

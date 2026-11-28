@@ -140,6 +140,46 @@ static int32_t read_file(const char *name, uint32_t off, uint32_t max)
     return psmac_card_read_file(name, ram + off, max);
 }
 
+
+// Linux's virtio disk (psmac_vblk.c): offered, its virtio_mmio.device= word goes on the command line, and root=/dev/sdX
+// becomes root=/dev/vda (the same image, which is not a SCSI target any more); mac.linuxdisk=off keeps the SCSI disk
+int psmac_vblk_linux(char *word, unsigned max);
+static int starts_with(const char *s, const char *p)
+{
+    while (*p && *s == *p) {
+        s++;
+        p++;
+    }
+    return !*p;
+}
+static void linux_disk_args(void)
+{
+    char word[64];
+    if (!psmac_vblk_linux(word, sizeof word)) {
+        return;
+    }
+    uint32_t len = (uint32_t)strlen(lx.args), wl = (uint32_t)strlen(word);
+    if (len + 1 + wl + 1 > sizeof lx.args) {
+        kprintf("[LINUX] the command line has no room for %s: Linux will not see the virtio disk\n", word);
+        return;
+    }
+    for (uint32_t i = 0; i + 13 <= len; i++) {
+        if ((i == 0 || lx.args[i - 1] == ' ') && starts_with(lx.args + i, "root=/dev/sd") && lx.args[i + 12] >= 'a' &&
+            lx.args[i + 12] <= 'z') {
+            lx.args[i + 10] = 'v';
+            char was = lx.args[i + 12];
+            lx.args[i + 12] = 'a';
+            kprintf("[LINUX] root=/dev/sd%c becomes root=/dev/vd%c: the disk image is Linux's virtio disk "
+                    "(mac.linuxdisk=off for the SCSI disk)\n", was, 'a');
+            break;
+        }
+    }
+    lx.args[len] = ' ';
+    for (uint32_t k = 0; k <= wl; k++) {
+        lx.args[len + 1 + k] = word[k];
+    }
+}
+
 // core 0, in psmac_setup_memory before the mailbox and core 3: the option, the checks, the files into RAM
 void psmac_linux_read(void)
 {
@@ -215,6 +255,7 @@ void psmac_linux_read(void)
         }
         lx.args[k] = 0;
     }
+    linux_disk_args();
     lx.state = 1;
 }
 
