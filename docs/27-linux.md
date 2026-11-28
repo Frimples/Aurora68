@@ -315,7 +315,23 @@ bytes; 7.3.6's text is 4.5 MB against 4.3 MB): on the solo board with the simula
 virtual disk, `mac8390` with the WiFi's address, `udhcpc: lease of 192.168.68.2`, 3 of 3 pings; on the MAME SE the same
 over the wired path, and the typing above.
 
-## 9. Open
+## 9. The owner's SE, test 3: Linux 7.3.6 and the network by itself (28 November 2026)
+
+With test 3's `kernel8.img`, its `vmlinux` (7.3.6) and a `debian.img` rebuilt by the owner with the script (udhcpc
+in place of dhcpcd), the SE started Linux 7.3.6 (`uname -a`: `7.3.6-aurora68`) and brought the network up with no
+help: at the login eth0 already had its address from the owner's router (udhcpc's lease, `valid_lft forever` as
+busybox's client sets it), and IPv6 had configured itself from the router's advertisements. Checked over SSH from the
+owner's Mac: pings to the router (about 5 ms), to an IPv6-only host (about 21 ms) and to `deb.debian.org` over IPv6
+(about 9 ms), no losses; DNS through udhcpc's `/etc/resolv.conf`; `apt update` over HTTPS from debian-ports.
+
+`/proc/cpuinfo` reads `CPU: 68030`, `FPU: 68882`, `BogoMips: 449.74`, `Clocking: 1798.9MHz`. The last two are not
+the Pi's speed: Linux counts turns of its delay loop at boot and for a 68030 multiplies them by 8 to give a clock, and
+Emu68 turns that loop into a few ARM instructions (a real 25 MHz 68030 counts about 6 BogoMips). They set only how
+long `udelay()` spins, which stays correct because it spins in the same loop.
+
+Not yet reported: the Pi's USB and Bluetooth keyboards at the console without the SE's keyboard (section 8's change).
+
+## 10. Open
 
 - The second stage's speed, and the disk's: every pseudo-DMA access of the 5380 is an abort (section 6); not measured
   on a Pi. The stop of section 6's first try.
@@ -333,9 +349,9 @@ over the wired path, and the typing above.
   screen. The console's colours are right.
 - Restart: Linux's `reboot` jumps into the IIci ROM, which starts Mac OS; `mac.linux=` takes effect at the next start
   of the Pi.
-- On the real SE since test 1: Debian to its login prompt (section 7). Test 2's keyboard and network changes are
-  shown in the host model and the testbed only; the SE's own keyboard beside the Pi's, and DHCP over the owner's access
-  point in the shared mode, are for the owner to report.
+- On the real SE: Debian to its login prompt (section 7), the SE's keyboard (section 8), Linux 7.3.6 with DHCP, IPv6,
+  SSH and apt over the Pi's WiFi in the shared mode (section 9). The Pi's keyboards at the console are for the owner
+  to report.
 - Typing under Linux in the MAME SE: MAME's transceiver model is not the one Linux's driver expects (section 7).
 - The root device's name depends on the SCSI IDs: Linux names disks in ID order, so with the SE's own disk at ID 0 the
   Debian disk is `sdb`. A partition table and `root=PARTUUID=` would not care; the owner asked for ext4 on the whole
