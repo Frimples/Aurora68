@@ -9,6 +9,7 @@
 #define PSMAC_OP_POLL      3
 #define PSMAC_OP_RESET_ACK 4
 #define PSMAC_FLAG_POSTED  1
+#define PSMAC_FLAG_NOWAIT  0x80   /* core 0 does not wait: the service core frees the slot (psmac_bus.c, docs/08 item 156) */
 
 /* IIci physical map handled locally vs forwarded to the bridge */
 #define PSMAC_FB_SIZE      0x00050000u   /* IIci reserves the first 320 KiB of bank A for RBV video (low memory starts at 0x50000) */

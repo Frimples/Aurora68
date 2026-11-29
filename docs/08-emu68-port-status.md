@@ -7940,3 +7940,43 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      "You may now switch off your Macintosh" on a Mac without soft power, the end of an ordinary Shut Down. The crash
      recorder (`psmac_crash.c`) now takes system error 42 as an event: `[MAC] Shut Down: the Mac may now be switched
      off`, the disk images' writes flushed, and the log saved to the card under "saved at the Mac's Shut Down".
+
+156. **Initialize fails with an underrun: the floppy's writes no longer wait for the wire (30 November 2026).**
+   With floppy test 4 a tester's SE showed the unreadable-disk dialog, and Initialize (Two-Sided) ended in
+   "Initialization failed!", DskErr -74 (wrUnderrun: the IWM ran out of bytes while writing a track). The log:
+   `writing: 62646 bytes in 6 runs ... the work of a byte: under 8 us 48683, 8-12 4858, 12-14.8 3623, 14.8-20 5469,
+   20-32 7, over 32 0; the longest 21.4 us`, and since the start 13993 late bytes, none with a JIT translation or a
+   re-check in it: item 155's translation ahead of time had done its part, and what was left was the work itself.
+   - *Where a byte's time goes.* Every access of the 68k's to the SE's chips is a data abort on core 0 (about
+     1.6 us there, in and out) and a round trip to the wire through the service core (about 1.9 us more), so about
+     3.5 us an access. The IIci ROM's track writer (`$4086E810-$4086E8F8`, the loop Initialize uses) does, per byte,
+     a poll of the IWM's handshake register (`tst.b (a4)`) and the data write (`move.b d4,(a3)`), and every other
+     byte two reads of the SCC's control registers (`tst.b (a5)`, `move.b (a6),-(sp)`: RR0 of channels A and B, no
+     side effects). A byte without the SCC is two accesses, about 7 us (the "under 8" bytes); a byte with it four,
+     14 us and more: the 14.8-20 us bytes are those, about one in eleven of all, and with the 68k's own code between
+     them each such byte came close to its 16 us; a few of them in a row and the chip ran dry.
+   - *What changed.* (1) While the IWM is in write mode (Q6, Q7 and the motor), a byte for its data register goes to
+     the service core and core 0 goes back to the 68k at once (`psmac_wire_write_nowait`, `PSMAC_FLAG_NOWAIT` in
+     `psmac_bus.c`): the service core frees the slot when the cycle has gone out, and core 0's next request waits for
+     the slot, so the order on the bus is kept and only the waiting is gone. (2) While the IWM writes, a read of an
+     SCC control register is answered from the last value read, at most a millisecond old, and a fresh read goes out
+     without being waited for at most every 200 us (`psmac_wire_read_nowait`: the service core puts the byte where
+     core 0 asked); after a write to the SCC the next control read is from the wire and not kept (a register pointer
+     may have been set). A byte with the SCC is then a poll (3.5 us), the data (1.6) and two reads (1.6 each), about
+     8.3 us; a byte without it about 5. `mac.iwmnowait=off` waits for every access as before. Core 0 driving the GPIO
+     itself and a JIT fast path for the loop were the next steps on the list and were not needed for the target.
+   - *What the log says now.* Below the "writing" line, the work of a written byte by kind, averaged over the bytes
+     written and over the late ones: `a written byte (N): per byte IWM polls x (t us), IWM data x (t us), SCC x
+     (t us), VIA x, other x; outside them t us of t (the 68k's code, the fault's way in and out) | SCC reads from
+     the last value: yes`, so the next log says where any late byte's time went.
+   - *In the testbed.* The write path itself cannot be reached there (items 93 and 153: QEMU's scheduling loses
+     GCR bytes, no floppy mounts, and Initialize needs a click on Two-Sided that MAME's own ADB keyboard and mouse did
+     not deliver: `mame/floppy.lua` with a Return pressed when the dialog stood left it standing, Eject being the
+     default). What it showed: the MAME SE starts with the new kernel as before (System 7.1, the Finder, the
+     unreadable-disk dialog for the 720K PC disk, an 800K HFS disk read with the same -65/-69/-72 losses as before);
+     one "bridge stall" line in a 1,000 s run, as in the old kernel's runs. And a self-test built for one run only
+     (not kept) put the real slot code under load from core 0 before the 68k started: 3000 rounds of a nowait write
+     of the SCC's WR0, a nowait read of RR0 and a waited read of RR0 behind them, 0 mismatches between the two reads
+     (so the nowait byte had landed, in order, before the next request went out), core 0 back from a nowait write in
+     5.3 us against a round trip of about 200 us under QEMU. `tools/iwm_write_test.c` still passes (19). Whether a
+     byte's work now stays well under 16 us on the GPIO only the SE can say: the next log's "a written byte" lines.

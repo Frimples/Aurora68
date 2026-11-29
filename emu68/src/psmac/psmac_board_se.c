@@ -74,6 +74,10 @@ uint32_t psmac_se_fb_base(void) { return se_ram_size() - 0x5900; }   /* the main
 /* the transport, as the bus layer exposes it to this file (psmac_bus.c) */
 uint32_t psmac_wire_read(uint32_t addr, int size);
 void psmac_wire_write(uint32_t addr, int size, uint32_t data, int posted);
+void psmac_wire_write_nowait(uint32_t addr, int size, uint32_t data);           /* psmac_bus.c, docs/08 item 156 */
+void psmac_wire_read_nowait(uint32_t addr, int size, volatile uint8_t *dest);
+// mac.iwmnowait=off: the floppy's write path as before item 156 (every byte waited for, every SCC read on the wire)
+static int iwm_nowait = 1;
 void psmac_serve_waiting(void);                  /* the 68k's request, if one is waiting: between the cycles of a long errand */
 uint32_t psmac_mac_rd32(uint32_t logical, int *ok);   /* a long of the Mac's memory, wherever its map puts it (the Sony driver's figures) */
 
@@ -894,6 +898,43 @@ void psmac_se_iwm_prewarm(void)
     kprintf("[PSMAC:SE] floppy: the ROM's write code translated before the start (%u blocks; mac.iwmprewarm=off "
             "leaves it)\n", psmac_iwm_prewarmed);
 }
+// A written byte's bus accesses by kind and the time core 0 spent in each (from the data abort's call into this file
+// to its return), between one data write and the next, while the IWM writes (docs/08 item 156): so a log says where a
+// byte's 16 us go. 0 IWM (polls, reads), 1 IWM data writes, 2 SCC, 3 VIA, 4 anything else.
+#define IWM_K_N 5
+static uint32_t iwm_k_gap_n[IWM_K_N];
+static uint64_t iwm_k_gap_t[IWM_K_N];
+static struct { uint32_t bytes, n[IWM_K_N]; uint64_t t[IWM_K_N], gap; } iwm_k_all, iwm_k_late;
+static uint32_t scc_cached;                      // SCC control reads answered from the last value while writing
+static volatile uint8_t scc_ctl[2];              // the last value read of B's and A's control register (RR0)
+static uint64_t scc_ctl_t[2];                    // when that read went out, waited for or not; 0 after a write (a new register pointer)
+static uint8_t scc_ctl_ptr[2];                   // a control write came: the next read may be RR1-RR15, read it and keep nothing
+static void iwm_k_fold(int late, uint64_t gap)
+{
+    for (int k = 0; k < IWM_K_N; k++) {
+        iwm_k_all.n[k] += iwm_k_gap_n[k];
+        iwm_k_all.t[k] += iwm_k_gap_t[k];
+        if (late) {
+            iwm_k_late.n[k] += iwm_k_gap_n[k];
+            iwm_k_late.t[k] += iwm_k_gap_t[k];
+        }
+        iwm_k_gap_n[k] = 0;
+        iwm_k_gap_t[k] = 0;
+    }
+    iwm_k_all.bytes++;
+    iwm_k_all.gap += gap;
+    if (late) {
+        iwm_k_late.bytes++;
+        iwm_k_late.gap += gap;
+    }
+}
+static void iwm_k_clear(void)
+{
+    for (int k = 0; k < IWM_K_N; k++) {
+        iwm_k_gap_n[k] = 0;
+        iwm_k_gap_t[k] = 0;
+    }
+}
 #define IWM_W_HIST 6
 static const uint32_t iwm_w_edge_ns[IWM_W_HIST - 1] = { 8000, 12000, 14800, 20000, 32000 };
 static struct {
@@ -986,6 +1027,7 @@ static void iwm_w_data(uint64_t t)
     if (first) {                                 // over 500 us: a new run (a sector, or a track's worth)
         iwm_w_close_run();
         iwm_w_run_open = 1;
+        iwm_k_clear();
     } else {
         uint32_t gap_ns = ticks_ns(g);
         uint32_t wait_ns = iwm_w_full_t && iwm_w_full_t < t ? ticks_ns(t - iwm_w_full_t) : 0;
@@ -1006,6 +1048,7 @@ static void iwm_w_data(uint64_t t)
                 iwm_wc.other++;
             }
         }
+        iwm_k_fold(work_ns >= 14800, g);
         if (gap_ns > iwm_w_gap_max) {
             iwm_w_gap_max = gap_ns;
         }
@@ -1049,7 +1092,11 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
     }
     if (write) {
         trace("IWM", 1, addr, se, size, data & 0xff);
-        psmac_wire_write(se, 1, data & 0xff, posted);
+        if ((iwm_lines & 0xd0) == 0xd0 && iwm_nowait) {
+            psmac_wire_write_nowait(se, 1, data & 0xff);   // a byte to write: the 68k goes on at once (docs/08 item 156)
+        } else {
+            psmac_wire_write(se, 1, data & 0xff, posted);
+        }
         iwm_last_t = asc_now();
         if ((iwm_lines & 0xd0) == 0xd0) {        // Q6, Q7 and the motor: a byte for the data register
             iwm_w_data(t0);
@@ -1099,7 +1146,25 @@ static uint32_t ticks_ns(uint64_t t) { uint64_t ns = t * 1000000000u / asc_hz();
 /* ---- translation ----------------------------------------------------------------------------
    One IIci-side access of the given size, read or written. Returns 1 when answered (locally or
    on the SE's bus), with the read value in *val. The caller handles addresses this file declines. */
+static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted);
 int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted)
+{
+    static int depth;
+    if (depth || !psmac_se_iwm_writing()) {
+        return se_access_one(addr, size, write, data, val, posted);
+    }
+    uint32_t off = addr & 0x000fffffu;
+    int k = (addr & 0xff000000u) != 0x50000000u ? 4 : (off >= 0x16000 && off < 0x18000) ? (write ? 1 : 0)
+          : (off >= 0x4000 && off < 0x6000) ? 2 : (off < 0x2000 || (off >= 0x40000 && off < 0x42000)) ? 3 : 4;
+    uint64_t t0 = asc_now();
+    depth++;
+    int handled = se_access_one(addr, size, write, data, val, posted);
+    depth--;
+    iwm_k_gap_n[k]++;
+    iwm_k_gap_t[k] += asc_now() - t0;
+    return handled;
+}
+static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted)
 {
     if ((addr & 0xff000000u) != 0x50000000u) {
         /* outside the I/O block: other slots, the IIci's extra spaces. Nothing there on an SE. */
@@ -1188,7 +1253,36 @@ int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t 
         if (write) {
             if (psmac_board_plus) data = psmac_plus_scc_write(ch, data & 0xff);   /* the register pointer followed, WR15's DCD enable kept off (the Plus's mouse) */
             trace("SCC", 1, addr, 0xBFFFF9u + ch, size, data & 0xff); psmac_wire_write(0xBFFFF9u + ch, 1, data & 0xff, posted);
+            if (ch < 4) { scc_ctl_t[ch >> 1] = 0; scc_ctl_ptr[ch >> 1] = 1; }   // the next control read may be another register's
             if (psmac_board_plus) psmac_plus_scc_written();
+            return 1;
+        }
+        if (iwm_nowait && ch < 4 && !psmac_board_plus && psmac_se_iwm_writing()) {
+            /* The floppy's write loops read an SCC control register (RR0, no side effects) every other byte, and the
+               IIci's track writer a second one after it, each a whole round trip to the wire inside a 16 us byte.
+               While the IWM writes, the last value read is given at once, and a fresh read goes out without being
+               waited for at most every 200 us (docs/08 item 156): what the driver sees is at most a fifth of a
+               millisecond old, less than the SCC's three-byte receive FIFO holds at 57,600 bps. */
+            uint64_t now = asc_now();
+            int k = ch >> 1;
+            if (scc_ctl_t[k] && now - scc_ctl_t[k] < asc_hz() / 1000) {
+                r = scc_ctl[k];
+                scc_cached++;
+                if (now - scc_ctl_t[k] >= asc_hz() / 5000) {   // a fresh one every 200 us at most: the wire is the IWM's
+                    psmac_wire_read_nowait(0x9FFFF8u + ch, 1, &scc_ctl[k]);
+                    scc_ctl_t[k] = now;
+                }
+            } else {
+                r = psmac_wire_read(0x9FFFF8u + ch, 1) & 0xff;
+                if (scc_ctl_ptr[k]) {
+                    scc_ctl_ptr[k] = 0;          // after a write: perhaps not RR0, so not kept
+                } else {
+                    scc_ctl[k] = (uint8_t)r;
+                    scc_ctl_t[k] = now;
+                }
+            }
+            trace("SCC", 0, addr, 0x9FFFF8u + ch, size, r);
+            *val = size == 1 ? r : r << 8 | r;
             return 1;
         }
         r = psmac_wire_read(0x9FFFF8u + ch, 1) & 0xff;
@@ -2277,6 +2371,9 @@ void psmac_se_options(const char *args)
     if ((tok = find_token(args, "mac.sesound="))) { tok += 12; snd_off = tok[0] == 'o' && tok[1] == 'f'; }
     /* the floppy (docs/08 item 146): the IWM's read guard in ns (0 off); a speaker half only when no IWM access
        came in the last N us (0: between the Mac's cycles); the 400K drive's speed (on, off, +N/-N); its wait */
+    if ((tok = find_token(args, "mac.iwmnowait=")) && tok[14] == 'o' && tok[15] == 'f') {
+        iwm_nowait = 0;                          // docs/08 item 156: the floppy's writes waited for, as before
+    }
     if ((tok = find_token(args, "mac.iwmgap="))) { uint32_t v = 0; for (tok += 11; *tok >= '0' && *tok <= '9'; tok++) v = v * 10 + (uint32_t)(*tok - '0'); if (v <= 10000000) iwm_gap_ns = v; }   /* up to 10 ms: the testbed's reads are a millisecond apart */
     if ((tok = find_token(args, "mac.iwmsound="))) { uint32_t v = 0; for (tok += 13; *tok >= '0' && *tok <= '9'; tok++) v = v * 10 + (uint32_t)(*tok - '0'); if (v <= 100000) snd_iwm_quiet_us = v; }
     if ((tok = find_token(args, "mac.floppyspeed="))) {
@@ -2355,6 +2452,28 @@ static void iwm_report(void)
                     iwm_wc.translate, iwm_wc.recheck, iwm_wc.other, all_work_max / 1000, all_work_max % 1000 / 100,
                     all_gap_max / 1000, all_gap_max % 1000 / 100, all_wait_max / 1000, all_wait_max % 1000 / 100,
                     psmac_errand_name((int)all_errand), psmac_iwm_prewarmed);
+            static const char *const kn[IWM_K_N] = { "IWM polls", "IWM data", "SCC", "VIA", "other" };
+            for (int pass = 0; pass < 2; pass++) {
+                const uint32_t b = pass ? iwm_k_late.bytes : iwm_k_all.bytes;
+                if (!b) {
+                    continue;
+                }
+                const uint32_t *n = pass ? iwm_k_late.n : iwm_k_all.n;
+                const uint64_t *tt = pass ? iwm_k_late.t : iwm_k_all.t;
+                uint64_t in = 0;
+                kprintf("[PSMAC:IWM]   %s (%u): per byte", pass ? "the late bytes" : "a written byte", b);
+                for (int k = 0; k < IWM_K_N; k++) {
+                    uint32_t ns = ticks_ns(tt[k] / b);
+                    in += tt[k];
+                    kprintf("%s %s %u.%u (%u.%u us)", k ? "," : "", kn[k], n[k] * 10 / b / 10, n[k] * 10 / b % 10,
+                            ns / 1000, ns % 1000 / 100);
+                }
+                uint64_t gp = pass ? iwm_k_late.gap : iwm_k_all.gap;
+                uint32_t out = gp > in ? ticks_ns((gp - in) / b) : 0, all = ticks_ns(gp / b);
+                kprintf("; outside them %u.%u us of %u.%u (the 68k's code, the fault's way in and out)%s\n", out / 1000,
+                        out % 1000 / 100, all / 1000, all % 1000 / 100,
+                        pass ? "" : scc_cached ? " | SCC reads from the last value: yes" : "");
+            }
         }
     }
     /* the driver's own count of failed reads and writes (SonyVars+250, raised at $4086D36C before each retry)

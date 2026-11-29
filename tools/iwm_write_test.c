@@ -15,6 +15,8 @@ volatile uint32_t psmac_iwm_req_wait_ns; volatile uint8_t psmac_iwm_req_errand;
 const char *psmac_errand_name(int e) { return e == 2 ? "the speaker's halves" : "the service loop"; }
 volatile uint32_t psmac_jit_rechecks; static uint32_t sim_translations;   // the JIT's counters, as core 0 has them
 static uint32_t psmac_jit_translations(void) { return sim_translations; }
+static void iwm_k_fold(int late, uint64_t gap) { (void)late; (void)gap; }
+static void iwm_k_clear(void) { }
 #include "iwm_w_block.h"                  // the write counters, cut from psmac_board_se.c by iwm_write_test.sh
 
 static void us(double u) { sim_t += (uint64_t)(u * 19.2); }

@@ -606,15 +606,19 @@ static struct slot slot __attribute__((aligned(64)));
 enum { SLOT_FREE = 0, SLOT_REQ = 1, SLOT_DONE = 2 };
 static volatile uint8_t slot_lock;
 
+static volatile uint8_t *slot_dest;              /* a PSMAC_FLAG_NOWAIT read: where the service core puts the byte */
 static void xfer(uint8_t op, uint8_t size, uint8_t flags, uint32_t addr, uint32_t data, struct psmac_reply *r)
 {
-    if (!service_running) { bridge_xfer(op, size, flags, addr, data, r); return; }
+    if (!service_running) { bridge_xfer(op, size, flags & (uint8_t)~PSMAC_FLAG_NOWAIT, addr, data, r); return; }
     while (__atomic_test_and_set(&slot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
     slot.op = op; slot.size = size; slot.flags = flags; slot.addr = addr; slot.data = data;
     slot.posted_at = cnt_now();                  /* for mac.buswait and the IWM's stalls (serve_request) */
     if (buswait_on) slot.wire_at = wire_cycles;
     __atomic_store_n(&slot.state, SLOT_REQ, __ATOMIC_RELEASE);
     __asm__ volatile("sev");
+    /* the floppy's writes (docs/08 item 156): core 0 goes back to the 68k at once, the service core frees the slot when
+       the cycle is done, and the next request waits for the lock: order is kept, only the waiting is gone */
+    if (flags & PSMAC_FLAG_NOWAIT) return;
     { uint64_t t0 = cnt_now(), warn = t0 + cnt_frq() * 3; int warned = 0;
       while (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != SLOT_DONE) {
           __asm__ volatile("yield");
@@ -777,8 +781,15 @@ static void serve_request(void)
     /* the SE's speaker drives four bits of its VIA: every write of the Mac's to the VIA gets them as it goes out (psmac_board_se.c) */
     if (psmac_board_se && (slot.op == PSMAC_OP_WRITE || slot.op == PSMAC_OP_RESET_ACK)) slot.data = psmac_se_wire_write(slot.op == PSMAC_OP_RESET_ACK, slot.addr, slot.data);
     if (slot.op == PSMAC_OP_READ && dev_class(slot.addr) == 2) scsi_reads++;
-    bridge_xfer(slot.op, slot.size, slot.flags, slot.addr, slot.data, &slot.rep);
+    bridge_xfer(slot.op, slot.size, slot.flags & (uint8_t)~PSMAC_FLAG_NOWAIT, slot.addr, slot.data, &slot.rep);
     if (scsi_trace_left && dev_class(slot.addr) == 2) scsi_trace(slot.op, slot.addr, slot.data, slot.rep.data);
+    if (slot.flags & PSMAC_FLAG_NOWAIT) {        /* nobody waits for it: the byte where core 0 asked, the slot freed here */
+        if (slot.op == PSMAC_OP_READ && slot_dest) *slot_dest = (uint8_t)slot.rep.data;
+        slot_dest = NULL;
+        __atomic_store_n(&slot.state, SLOT_FREE, __ATOMIC_RELEASE);
+        __atomic_clear(&slot_lock, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&slot.state, SLOT_DONE, __ATOMIC_RELEASE);
 }
 /* For the board layer's errands of many cycles (the SE's speaker buffer and screen rows,
@@ -1254,6 +1265,29 @@ void psmac_wire_write(uint32_t addr, int size, uint32_t data, int posted)
     addr = wire_addr(addr);
     if (service_running && on_service_core()) bridge_xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);
     else xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);
+}
+/* A write core 0 does not wait for, and a read whose byte lands in *dest when it is done (the floppy's write loops,
+   docs/08 item 156). The next request of core 0's waits behind them, so they go out in order. From the service core,
+   or before it runs, they are ordinary. */
+void psmac_wire_write_nowait(uint32_t addr, int size, uint32_t data)
+{
+    if (!service_running || on_service_core()) {
+        psmac_wire_write(addr, size, data, 0);
+        return;
+    }
+    xfer(PSMAC_OP_WRITE, (uint8_t)size, PSMAC_FLAG_NOWAIT, wire_addr(addr), data, NULL);
+}
+void psmac_wire_read_nowait(uint32_t addr, int size, volatile uint8_t *dest)
+{
+    if (!service_running || on_service_core()) {
+        *dest = (uint8_t)psmac_wire_read(addr, size);
+        return;
+    }
+    addr = wire_addr(addr);
+    while (__atomic_test_and_set(&slot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+    __atomic_clear(&slot_lock, __ATOMIC_RELEASE);   /* the slot is free: the request below takes it again */
+    slot_dest = dest;
+    xfer(PSMAC_OP_READ, (uint8_t)size, PSMAC_FLAG_NOWAIT, addr, 0, NULL);
 }
 
 
