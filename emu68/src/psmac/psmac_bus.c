@@ -73,6 +73,14 @@ void psmac_screen_size(uint32_t *w, uint32_t *h)
 }
 /* the HDMI screen's size when it is a screen of its own (the SE board): mac.screen (0: the VideoCore's) */
 void psmac_hdmi_size(uint32_t *w, uint32_t *h) { *w = screen_w; *h = screen_h; }
+/* Linux started directly with its console on the HDMI screen (psmac_linux.c, docs/27 section 12): the solo board's
+   card has that screen only; the SE board's when mac.linuxscreen=hdmi */
+const char *psmac_option(const char *key);
+static int linux_on_hdmi(void)
+{
+    const char *sc = psmac_option("mac.linuxscreen");
+    return psmac_option("mac.linux") && (psmac_board_solo || (sc && sc[0] == 'h'));
+}
 static volatile int transport_up, transport_dead, service_running;
 static volatile int svc_phase; /* 0 idle, 1 writing req, 2 reading reply, 3 heartbeat */
 static volatile uint32_t svc_op, svc_addr;
@@ -359,6 +367,14 @@ static void psmac_read_options(void)
         if (!strncmp(tok, "hdmi", 4)) psmac_hdmi_mode = 2;
         else if (!strncmp(tok, "boot", 4)) con_mode = 1;
         else if (strncmp(tok, "splash", 6)) kprintf("[PSMAC] mac.console=%.8s not understood: splash, boot or hdmi (the splash it is)\n", tok);
+    }
+    /* Linux on the HDMI screen (mac.linux= with mac.linuxscreen=hdmi, docs/27 section 12): the SE board's second screen
+       is needed whatever mac.hdmi= or mac.console=hdmi said, and the log shows on HDMI until Linux's screen comes up */
+    if (linux_on_hdmi() && psmac_hdmi_mode != 1) {
+        kprintf("[PSMAC] mac.linuxscreen=hdmi: HDMI becomes Linux's screen (mac.hdmi=%s set aside); the log shows there until then\n",
+                psmac_hdmi_mode == 2 ? "log" : "mirror");
+        psmac_hdmi_mode = 1;
+        con_mode = 1;
     }
     { extern void psmac_console_mode(int); psmac_console_mode(psmac_hdmi_mode == 2 ? 2 : con_mode); }   /* psmac_display.c, "the splash" */
     if ((tok = find_token(args, "mac.dbfslow="))) { tok += 12; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); psmac_dbf_slow = n > 8 ? 8 : n; }
@@ -1902,6 +1918,16 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
         /* Without mac.screen= the screen is the size the firmware's HDMI mode gave its frame buffer
            (config.txt's hdmi_mode, or hdmi_cvt), so that config.txt alone chooses it; outside the sizes
            the kernel takes, 1024 x 768 */
+        /* Linux on the HDMI screen without mac.screen=: half the HDMI mode's size when that is 1920 wide or more, which
+           the firmware scales back up to the whole monitor (as it does mac.hdmi=mirror's 512 x 342): a console of
+           readable letters, and a quarter of the bytes for Linux to draw at each scroll (docs/27 section 12) */
+        if (!screen_w && linux_on_hdmi() && fb_width >= 1920 && fb_width / 2 >= PSMB_SCREEN_MIN_W &&
+            fb_height / 2 >= PSMB_SCREEN_MIN_H && fb_height <= 2 * PSMB_SCREEN_MAX_H) {
+            screen_w = fb_width / 2;
+            screen_h = fb_height / 2;
+            kprintf("[PSMAC] screen: %ux%u for Linux, half the firmware's HDMI mode %ux%u (mac.screen= chooses another)\n",
+                    screen_w, screen_h, fb_width, fb_height);
+        }
         if (!screen_w) {
             if (fb_width >= PSMB_SCREEN_MIN_W && fb_width <= PSMB_SCREEN_MAX_W && fb_height >= PSMB_SCREEN_MIN_H && fb_height <= PSMB_SCREEN_MAX_H) {
                 screen_w = fb_width; screen_h = fb_height;

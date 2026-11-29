@@ -39,7 +39,7 @@ and `bootinfo-mac.h`, `arch/m68k/kernel/setup_mm.c`), the source tree the build 
 Options: `mac.linux=NAME` (the ELF, `vmlinux`, in the card's root; a name with a `/` is a host file in the testbed,
 through semihosting), `mac.linuxargs=...` (Linux's command line, quotes around spaces; default
 `root=/dev/sda rw console=tty0`), `mac.linuxinitrd=NAME` (an initramfs, put at the top of memory and named in
-`BI_RAMDISK`), `mac.linuxscreen=se|hdmi`, `mac.scclog=on|off` (below), `mac.linuxdisk=NAME|off` (the disk image
+`BI_RAMDISK`), `mac.linuxscreen=se|hdmi` and `mac.linuxdepth=1|8|16|32` (section 12), `mac.scclog=on|off` (below), `mac.linuxdisk=NAME|off` (the disk image
 Linux gets as its virtio disk, `/dev/vda`: by default the first `scsi.disk=` image; section 10). `mac.mmu=full` is required, and the SE or solo
 board: otherwise one `[LINUX]` line says why and the IIci ROM starts as usual.
 
@@ -492,7 +492,49 @@ the 68k running, with bus cycles to the VIA on the SE; the owner's showed none, 
 state of one. Fair-server runtime 0 (`/sys/kernel/debug/sched/fair_server/cpu0/runtime`) would take that timer
 away; not tried.
 
-## 12. Open
+## 12. HDMI as Linux's screen (29 November 2026)
+
+`mac.linuxscreen=hdmi` had been in `psmac_linux.c` since the first day and never tried on the SE board. Three things
+were missing.
+
+- *The second screen.* The owner's `cmdline.txt` has `mac.console=hdmi`, which is `mac.hdmi=log`: one screen, the log
+  on HDMI, slot $A empty, so Linux would have fallen back to the SE's screen. With `mac.linux=` and
+  `mac.linuxscreen=hdmi` the kernel now takes the second screen whatever `mac.hdmi=` or `mac.console=` say (one line,
+  `HDMI becomes Linux's screen (mac.hdmi=log set aside)`), and the log stays on HDMI until Linux's screen replaces it.
+- *Colour.* Linux's `macfb` names a NuBus video card's palette routine by its board's `dr_hw` (Apple's Macintosh
+  Display Card, Toby, Jet); for anything else it says "Generic NuBus" and has none, so at eight bits only the console's
+  sixteen colours, which `psmac_display_linux` puts in the table before Linux starts, were right, and the logo came out
+  grey. At 16 and 32 bits `macfb` draws true colour (its 16-bit layout, 1:5:5:5 with red at bit 10, is the Mac's own)
+  and needs no palette. Linux now gets 16 bits on a colour screen; `mac.linuxdepth=8|16|32` chooses another depth the
+  screen has (a depth it lacks falls back to 16, 8, 32, 1 in that order). No kernel patch.
+- *Size.* The HDMI screen is the size of the monitor's mode, 2560 x 1440 on the owner's Dell: 320 x 90 letters of the
+  8 x 16 font, too small to read, and 7.4 MB of frame for Linux to redraw. With Linux on HDMI and no `mac.screen=`, a
+  mode 1920 or more wide now gives Linux a screen half its size (1280 x 720 there, 160 x 45 letters), which the firmware
+  scales back up to the monitor, as it does `mac.hdmi=mirror`'s 512 x 342; `mac.screen=WxH` keeps any other size.
+
+**Measured** (an init of ours on the busybox disk: 200 lines of 88 characters echoed to `tty1`, then the same 200
+lines to `/dev/null`; times from `/proc/uptime`; QEMU is far slower than a Pi, so compare the rows, not the numbers):
+
+| Solo board, QEMU's VideoCore at 2560 x 1440 | 200 lines to `tty1` | to `/dev/null` |
+|---|---|---|
+| 1280 x 720, 8 bits (`mac.linuxdepth=8`) | 4.69 s | 1.09 s |
+| 1280 x 720, 16 bits (the new default) | 5.39 s, 5.26 s | 1.12 s, 1.14 s |
+| 2560 x 1440, 16 bits (`mac.screen=2560x1440`) | 9.32 s | 1.11 s |
+
+On the solo board the frame is at $90000000, outside slot 9's standard space, so `macfb` takes it for the IIci's own
+video ("RBV frame buffer device"); on the SE board it is in slot $A's space and `macfb` says "Generic NuBus".
+
+**The MAME SE full stack** (`tools/aux/runse.sh` with `psmac-se.declrom`, the same disk as the virtio disk, QEMU's
+VideoCore at 2560 x 1440, `mac.console=hdmi mac.linuxscreen=hdmi`): `screen: 1280x720 for Linux, half the firmware's
+HDMI mode`, `two screens: the SE's 512x342 ... HDMI 1280x720`, `[LINUX] screen: 1280x720 at 16 bits, 2560 bytes a
+row, at $fa000000 (the HDMI screen)`, `macfb: mode is 1280x720x16`, `fb0: Generic NuBus frame buffer device`; the
+VideoCore's picture showed the eight colours, their bold forms and backgrounds as the VGA palette has them, and the
+Tux logo in its colours on the solo board's run. 200 lines took 11.9 s there (2.1 s to `/dev/null`).
+
+Without `mac.linux=` nothing changes (both new paths ask for it): System 7.1 on the solo board reached the Finder at
+28.8 s with this kernel.
+
+## 13. Open
 
 - The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a
   millisecond each, section 6) remain. The stop of section 6's first try.
@@ -506,15 +548,18 @@ away; not tried.
   finds none, and gives the function up before touching the card (`mac8390_rsrc_init` returns false), so slot 9 gets no
   interface and eth0 is slot $D's card (section 3, run 4: `ip link` lists lo and eth0 only). Harmless; changing slot
   9's sResource types would touch what Mac OS's drivers and programs look for, so it was left.
-- Linux's palette writes go nowhere ("Generic NuBus" has no palette routine): the logo is grey on an eight-bit HDMI
-  screen. The console's colours are right.
+- Linux's palette writes go nowhere ("Generic NuBus" has no palette routine): at eight bits (`mac.linuxdepth=8`) the
+  logo is grey and programs that set colours get none; the default is 16 bits now (section 12). HDMI on the owner's
+  SE is not tried yet, nor the firmware's scaling of the half-size screen on the Dell.
+- Both screens at once (the SE's and HDMI): Linux's `macfb` drives one; a second needs another frame buffer driver.
 - Restart: Linux's `reboot` jumps into the IIci ROM, which starts Mac OS; `mac.linux=` takes effect at the next start
   of the Pi.
 - On the real SE: Debian to its login prompt (section 7), the SE's keyboard (section 8), Linux 7.3.6 with DHCP, IPv6,
   SSH and apt over the Pi's WiFi in the shared mode (section 9), the USB keyboard at the console (section 10). The
   Bluetooth keyboard, and the virtio disk's speed on the Pi (test 4), are for the owner to report.
 - The owner's idle freeze (section 11): the cause is not known; test 5's log says what core 0 was doing. The
-  testbed's idle stall in the fair server's timer (section 11) is not understood either.
+  testbed's idle stall in the fair server's timer (section 11) is not understood either and remains open (test 5 ran
+  several hours idle on the owner's SE without freezing).
 - `views_update` refuses Linux's early MMU configuration (CRP 0 with SRE): harmless since the abort path follows TC
   (section 10), but a real 68030 accepts it, and the views are not rebuilt until the first process loads CRP.
 - Typing under Linux in the MAME SE: MAME's transceiver model is not the one Linux's driver expects (section 7).

@@ -124,7 +124,8 @@ The files
 
      enable_cache mac.board=se mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/vda rw console=tty0 console=ttyS0" eth=on bt=on wifi.country=XX wifi.ssid="YOURSSID" wifi.psk=YOURPASSWORD mac.logsave=10
 
-   mac.linuxscreen=hdmi puts Linux's console on the HDMI screen (with mac.hdmi=screen) instead of the SE's.
+   mac.linuxscreen=hdmi puts Linux's console on the HDMI screen instead of the SE's, in colour (16 bits; at half the
+   monitor's mode when that is 1920 wide or more, which the Pi scales back up; mac.screen=WxH chooses another size).
    Take mac.linux= out again and the Macintosh starts as before.
 
 3. Log in as root on the SE's screen (an ADB keyboard, or a USB or Bluetooth one through Aurora68), on the
