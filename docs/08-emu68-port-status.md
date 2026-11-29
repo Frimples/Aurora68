@@ -7873,7 +7873,11 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      level at which MAME's `macse` connects its internal drive (`devsel_se_w`: `m_drive_select` 0 and devsel 1 is
      `m_floppy[0]`; at 1 MAME connects nothing, so it does not model the second connector at all). On the owner's SE
      0 talks to the empty connector: so there **0 is the upper connector and 1 the lower**, where a single-floppy SE
-     has its drive. Which logic-board reference (J8, J9) is which connector was not found in the sources at hand; the
+     has its drive. The owner then moved the drive's cable to the upper connector, and the same kernel (bit 4 at 0)
+     reached it at once (`fi2.log`: the motor on, 140,179 IWM accesses in five seconds, 53,106 nibbles), which
+     settles the polarity: **vDriveSel 0 = upper internal connector, 1 = lower**. (That run's reads then failed: 36
+     retries and DskErr -67, noNybErr, no disk on the desktop. A separate question, open: the disk (800K or 1.4 MB),
+     the SE's model (an SE FDHD has a SWIM, not an IWM) and the read path's timing are to be looked at.) Which logic-board reference (J8, J9) is which connector was not found in the sources at hand; the
      tester's "J8, the main floppy port" fits the lower one.
    - *What the board layer does now* (`se_drive_probe`, before the 68k's first instruction, after the clock chip's
      probe): for each level of bit 4 it selects the drive's register 7 (CA2-CA0 = 111, SEL = PA5 = 0: /DRVIN, low
