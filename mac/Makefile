@@ -302,6 +302,20 @@ $(B)/iotest.elf: $(C_KIT) $(B)/it/glue.o $(B)/it/iotest.o c/app.ld
 $(B)/Aurora68-IOTest.bin: $(B)/iotest.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py
 	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 IO Test" --creator A68T --size 1024 -o $@
 
+# ---- Aurora68 Sound Probe: GetDefaultOutputVolume three times, a transient instance of the output device while
+# another program plays (mac/sndprobe, docs/08 item 152). A test program, not in "all" nor in the release: make sndprobe.
+sndprobe: $(B)/Aurora68-SoundProbe.bin
+$(B)/sp/glue.o: sndprobe/glue.s
+	@mkdir -p $(B)/sp
+	$(AS) -o $@ $<
+$(B)/sp/sndprobe.o: sndprobe/sndprobe.c c/toolbox.h $(B)/toolbox_gen.h
+	@mkdir -p $(B)/sp
+	$(CC) $(CFLAGS) -c -o $@ $<
+$(B)/sndprobe.elf: $(C_KIT) $(B)/sp/glue.o $(B)/sp/sndprobe.o c/app.ld
+	$(LD) -T c/app.ld --emit-relocs --no-warn-rwx-segments -z noexecstack -o $@ $(C_KIT) $(B)/sp/glue.o $(B)/sp/sndprobe.o $(LIBGCC)
+$(B)/Aurora68-SoundProbe.bin: $(B)/sndprobe.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Sound Probe" --creator A68P --size 256 -o $@
+
 # ---- Aurora68 SCSI Test: the virtual SCSI devices (scsi.cd=, scsi.disk=) through the SCSI Manager, reported in the Pi's
 # log (mac/scsitest, docs/08 item 148). A test program, not in "all" nor in the release: make scsitest.
 scsitest: $(B)/Aurora68-SCSITest.bin

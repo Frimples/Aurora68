@@ -383,6 +383,7 @@ g_mixer: .long	0				| the Apple Mixer this device takes its samples from
 g_src:	.long	0				| the mixer's current SoundComponentData, part used
 g_running: .short 0				| the Sound Manager is playing: keep feeding
 g_sources: .short 0				| sources on the mixer (AddSource less RemoveSource): feed_stop keeps asking
+g_opens: .short	0				| instances open (Open less Close): the last Close takes the device down
 g_primed: .short 0				| the task is queued
 g_inst:	.short	0				| the task is installed
 g_test:	.long	0				| test frames still to write (mac.audiotest=card)
@@ -442,12 +443,17 @@ c_ret:	move.l	%d0,52(%sp)
 	movem.l	(%sp)+,%d3-%d7/%a2-%a6
 	rtd	#8
 
-c_open:	| Open(self): the storage is the resident block itself
+c_open:	| Open(self): the storage is the resident block itself. Every instance shares the one card, its mixer
+	| and its task: the Sound Manager opens extra instances for a moment (GetDefaultOutputVolume's GetInfo
+	| 'hvol', then Close) while a channel plays through the first one, so the instances are counted and only
+	| the last Close takes the device down (docs/08 item 152)
 	move.l	4(%a3),-(%sp)
 	pea	comp_start(%pc)
 	moveq	#13,%d0				| SetComponentInstanceStorage
 	.short	_ComponentDispatch
 	addq.l	#1,S_OPENS(%a2)
+	lea	g_opens(%pc),%a0
+	addq.w	#1,(%a0)
 	moveq	#0,%d0				| the volume as the PRAM has it (the built-in device's rule)
 	move.b	SdVolume,%d0
 	and.w	#7,%d0
@@ -460,8 +466,13 @@ c_open:	| Open(self): the storage is the resident block itself
 	move.l	%d0,S_VOLUME(%a2)
 	moveq	#0,%d0
 	bra	c_ret
-c_close:
-	bsr	feed_remove
+c_close:	| Close: the device goes down with the last instance only
+	lea	g_opens(%pc),%a0
+	tst.w	(%a0)
+	beq.s	2f
+	subq.w	#1,(%a0)
+	bne.s	1f				| another instance still has it: nothing changes
+2:	bsr	feed_remove
 	lea	g_mixer(%pc),%a0
 	move.l	(%a0),%d0
 	beq.s	1f
@@ -489,7 +500,13 @@ c_cando:
 c_version:
 	move.l	#0x00010000,%d0
 	bra	c_ret
-c_init:	| InitOutputDevice(self, actions): the Apple Mixer, asked for the card's own format
+c_init:	| InitOutputDevice(self, actions): the Apple Mixer, asked for the card's own format; an instance opened
+	| while the device is up shares the mixer it has
+	move.l	g_mixer(%pc),%d0
+	beq.s	1f
+	moveq	#0,%d0
+	bra	c_ret
+1:
 	lea	-28(%sp),%sp
 	move.l	%sp,%a0
 	clr.l	(%a0)+				| flags

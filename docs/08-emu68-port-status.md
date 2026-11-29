@@ -7829,6 +7829,21 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      AddSource, `105` StartSource, `106` StopSource, `108` PlaySourceBuffer, `fff`/`ffe` Open and Close, a `!`
      after one that failed) with the last GetInfo and SetInfo selectors (psmb.h, struct psmb_sound: `calls`,
      `ring`, `get_sel`, `set_sel`, and the Pi's `gap`).
-   - Not yet seen on the SE itself; why the mixer answered empty there (a call made while the Sound Manager was
-     busy at application level, MacMAME's 'volu' SetInfo calls) is not known and no longer matters to the quit.
+   - *On the SE, the first fix did not do it* (the same hang, `mame2.log`). The new log lines showed why: "(Mac: idle,
+     6 opens, 2 starts, 14 feeds)" and the calls "ffe fff 103 ffe fff 1 101 108 fff 103 ffe 101!": a channel opened
+     the device and played (Open, InitOutputDevice, AddSource, PlaySourceBuffer), then a second instance was opened
+     for a moment (Open, GetInfo 'hvol', Close: the volume asked while the first plays), and the AddSource after it
+     failed. Aurora68 Sound keeps one device for every instance (one card, one mixer, one task), and its Close took
+     that device down whichever instance closed: the task removed, the source count cleared, the mixer closed. The
+     live channel lost its device, the next AddSource found no mixer (badComponentSelector), MacMAME's double
+     buffer was never asked for again, and the quit waited as before.
+   - *Second fix*: instances are counted (Open adds one, Close takes one) and only the last Close takes the device
+     down; InitOutputDevice on an instance opened while the device is up keeps the mixer it has instead of opening
+     another over it. Shown in the testbed with a test program, Aurora68 Sound Probe (`mac/sndprobe`, `make
+     sndprobe`, not in the release): a channel plays, GetDefaultOutputVolume, a second instance opened and closed
+     (OpenDefaultComponent 'sdev' 'pist', CloseComponent), a second channel made and played, both disposed, each
+     result in the Pi's log as "[MAC] Sound Probe: ...". With the first fix's component the Mac stopped inside the
+     second instance's Close (the device torn down under the playing channel); with the second it went through to
+     the end, every result 0.
+   - Not yet seen on the SE itself; why the mixer answered empty in the first place no longer matters to the quit.
 

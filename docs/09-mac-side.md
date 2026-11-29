@@ -428,9 +428,12 @@ VideoCore N frames in 5 s, longest U us in B bands, turned 90` for a rotated scr
 ### MacMAME's quit (29 November 2026)
 MacMAME 0.28 hung at quit on the SE with the sound card as the output device: its AsgardESS sound code waits at
 quit for its double buffer's doubleBackProc, which Sound Manager 3.0 calls only while the output device asks the
-mixer for samples, and Aurora68 Sound stopped asking at the first empty answer. Aurora68 Sound now keeps asking
-every 10 ms while the mixer has a source (AddSource less RemoveSource) and stops only when it has none. docs/08
-item 152 is the record; `mac.sndgap=N` (testbed) makes the component take one empty answer to try it.
+mixer for samples. Two faults kept it from asking: Aurora68 Sound stopped at the first empty answer, and the Close
+of any instance of it (the Sound Manager opens one for a moment to ask the volume while a channel plays) took the
+one shared device down. Aurora68 Sound now keeps asking every 10 ms while the mixer has a source (AddSource less
+RemoveSource) and counts its instances, so only the last Close takes the device down. docs/08 item 152 is the
+record; `mac.sndgap=N` (testbed) makes the component take one empty answer, and Aurora68 Sound Probe
+(`mac/sndprobe`, `make sndprobe`) opens and closes a second instance while a channel plays.
 
 ## Aurora68 Play: MP3, AIFF and WAV on the sound card (21 November 2026)
 The user's SE plays the Mac's sound in stereo on HDMI (above); they wanted to play MP3 files. System 7.1
