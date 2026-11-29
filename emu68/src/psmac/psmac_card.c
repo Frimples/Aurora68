@@ -886,6 +886,27 @@ static void logf_step(void)
         logf_quiet = (why == 3 && logf_saves > 0) || (why == 4 && con_saves > 0);   /* a timed save says so the first time only */
         if (why == 4) con_saves++;
         uint32_t h = 0; while (hd[h]) { logf_buf[h] = (uint8_t)hd[h]; h++; }
+        if (!logf_which) {
+            /* first the log without the heartbeat's reports, from the start or its last 60 KiB (psmac_bus.c, ev_ring), so
+               that a line said once survives; then the ring's last 56 KiB with the latest heartbeats (docs/27 section 11) */
+            extern uint32_t psmac_log_events_copy(uint8_t *out, uint32_t max);
+            extern struct psmac_core0 psmac_core0;
+            static const char h1[] = "=== everything but the heartbeat's reports, from the start (or its last 60 KiB) ===\n";
+            static const char h2[] = "\n=== the log's last 56 KiB, with the latest heartbeats ===\n";
+            static const char h0[] = "=== core 0 STOPPED: ";
+            if (psmac_core0.stopped) {
+                for (uint32_t k = 0; h0[k]; k++) logf_buf[h++] = (uint8_t)h0[k];
+                for (uint32_t k = 0; psmac_core0.fatal[k] && h < 2048; k++) logf_buf[h++] = (uint8_t)psmac_core0.fatal[k];
+                logf_buf[h++] = '\n';
+            }
+            for (uint32_t k = 0; h1[k]; k++) logf_buf[h++] = (uint8_t)h1[k];
+            uint8_t *ev = raw + PSMB_LOG_SIZE;           /* the copy's second half */
+            uint32_t ne = psmac_log_events_copy(ev, 60u * 1024u), es = 0;
+            if (ne == 60u * 1024u) { while (es < ne && ev[es] != '\n') es++; if (es < ne) es++; }
+            h += log_redact(ev + es, ne - es, logf_buf + h, LOGF_CAP - h);
+            for (uint32_t k = 0; h2[k] && h < LOGF_CAP; k++) logf_buf[h++] = (uint8_t)h2[k];
+            if (n - s > 56u * 1024u) { s = n - 56u * 1024u; while (s < n && raw[s] != '\n') s++; if (s < n) s++; }
+        }
         logf_len = h + log_redact(raw + s, n - s, logf_buf + h, LOGF_CAP - h);
         logf_phase = 1;
         return;

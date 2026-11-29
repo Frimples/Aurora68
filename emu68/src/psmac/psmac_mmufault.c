@@ -497,7 +497,7 @@ static uint32_t deliver_from_save_area(uint64_t *regs, const struct bframe *b, c
     if (!push_frame(ssp, b, &f, &vec, &ssw)) {
         /* a 68030 halts (double bus fault); until 26 November 2026 the instruction was tried again for ever */
         not_delivered++;
-        kprintf("[PSMAC:MMU] double bus fault: the %s bus error of the instruction at %08x (%08x) could not be stacked at %08x "
+        psmac_fatal("[PSMAC:MMU] double bus fault: the %s bus error of the instruction at %08x (%08x) could not be stacked at %08x "
                 "(SR %04x, VBR %08x): the 68030 halts\n", how, b->pc, b->addr, ssp, b->sr, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);
         psmac_mmu_debug_walk(ssp - 8, 5);
@@ -633,6 +633,7 @@ int psmac_mmu_cur_view(void);
    reset. Here core 0 stops running the 68k; the heartbeat goes on, and its JIT line stays at zero. */
 static void psmac_mmu_halt(void)
 {
+    if (!psmac_core0.stopped) psmac_fatal("[PSMAC:MMU] the 68030 is halted (a double bus fault)\n");
     for (uint32_t n = 0; ; n++) {
         if ((n & 0xffff) == 0)
             kprintf("[PSMAC:MMU] the 68030 is halted (double bus fault); restart the machine\n");
@@ -709,7 +710,7 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
         /* the frame of an exception, or its vector, on a page the tables refuse: a 68030 halts (a double bus fault) */
         psmac_views.guard = 0;
         uint32_t a7; __asm__ volatile("mov %w0, w29" : "=r"(a7));
-        kprintf("[PSMAC:MMU] double bus fault: %s %08x refused (MMUSR %04x) while an exception's frame was pushed or its vector "
+        psmac_fatal("[PSMAC:MMU] double bus fault: %s %08x refused (MMUSR %04x) while an exception's frame was pushed or its vector "
                 "read (SR %04x, A7 %08x, VBR %08x): the 68030 halts\n", write ? "write" : "read", la, mmusr, sr_int,
                 a7, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);
@@ -754,7 +755,7 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
            went on with those values, used one as a pointer, and core 0 died in the abort handler with the console lock
            held, so the log stopped mid-line (docs/23 section 15). Halting keeps the heartbeat and the diagnostics. */
         not_delivered++;
-        kprintf("[PSMAC:MMU] double bus fault: %s %08x by the instruction at %08x refused (MMUSR %04x), and its bus error's frame "
+        psmac_fatal("[PSMAC:MMU] double bus fault: %s %08x by the instruction at %08x refused (MMUSR %04x), and its bus error's frame "
                 "could not be stacked at %08x (SR %04x, VBR %08x): the 68030 halts\n", write ? "write" : "read", la, e->pc, mmusr,
                 ssp, sr_int, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);

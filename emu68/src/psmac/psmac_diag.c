@@ -189,6 +189,7 @@ const struct pdg_opt pdg_opts[] = {
     { "mac.buscheck", PDG_G_DEBUG, PDG_F_ONCE, C, "1|loop|force|force,loop", 0,
       "1: the bus between the Pi and the logic board measured instead of starting the Mac (one page on its screen, buscheck.txt); loop: again and again; force: over the testbed's bridge too." },
     { "mac.jtag", PDG_G_DEBUG, 0, C, "off|on", 0, "off: leave the CPLD's JTAG pins alone (by default its usercode is read once at start)." },
+    { "mac.fataltest", PDG_G_DEBUG, PDG_F_ONCE, A, "#", 0, "Testbed: at the Nth heartbeat a made-up fatal record, to check the heartbeat's STOPPED line and aurora68.log." },
     { "mac.logsave", PDG_G_DEBUG, PDG_F_ONCE, A, "#", "10", "Seconds between saves of the kernel's log into aurora68.log on the card (0: never; the SE board's default 30, others' 0)." },
     { "mac.synclog", PDG_G_DEBUG, PDG_F_ONCE, A, "1", 0, "1: every log character sent to the serial line before going on (slower, but nothing is lost if the Pi stops)." },
     { "mac.vframelog", PDG_G_DEBUG, PDG_F_ONCE, A, "1|0", 0, "1: the video decoder card logs every picture it decodes." },

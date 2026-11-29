@@ -438,7 +438,61 @@ the write test measures now is mostly Linux's own work on the emulated 68030 (ex
 copies). The same holds for `fsync`: it returns before the card has the data, so after heavy writing the SE wants
 some seconds after `poweroff` before it is switched off, as under Mac OS.
 
-## 11. Open
+## 11. The freeze on the owner's SE, and what the log keeps now (29 November 2026)
+
+**What happened.** Test 4b's `kernel8.img` with test 4's `vmlinux`: after the buffered `dd` and an SSH session the SE
+was left at a shell, nobody at it, and found frozen: nothing on its screen, no oops, the SSH session closed by the
+remote end and pings unanswered. `linuxcon.log` ends at the login prompt, so Linux printed nothing (an oops reaches
+the file: the card's writer runs as long as the service core does). `aurora68.log`, saved every 30 s, held nine
+identical heartbeats and nothing older: the 68k ran no instruction and translated no block in 5 s; a level-2
+interrupt waited (the RBV's IFR $77 with IER $0A and SIER $14: a slot interrupt) and none was taken; no bus cycle
+since the last (a read of VIA1's IFR); the MMU's counters stood still; the service core, Bluetooth and the card's
+writer ran on. The registers in those lines are the context's last saved copy (the translated code keeps them in ARM
+registers), so their PC ($00643E60, inside a kernel stack page) and SR ($0000) say little.
+
+**What it was not.** A 68k in STOP that nobody woke: core 0's timer event stream (docs/23 section 20) makes the
+translated WFE look at the interrupt word at least every 0.85 ms, and that word was not zero. Core 0 was elsewhere:
+halted by a double bus fault (`psmac_mmu_halt`), stopped in Emu68's handler for an exception it cannot handle (a
+register dump, then WFE for ever), or looping in a handler. The first two say so once; with a heartbeat of about 7 KB
+every 5 s the 64 KiB ring keeps under a minute, so the line had long gone when the file was saved.
+
+**What the log keeps now** (test 5's `kernel8.img`):
+
+- *A second ring without the heartbeat* (`psmac_bus.c`, `ev_ring`): every line but the heartbeat's reports, from the
+  start of the run or its last 64 KiB. `aurora68.log` is now that ring (its last 60 KiB) followed by the old ring's
+  last 56 KiB with the latest heartbeats; the two parts are headed `=== everything but the heartbeat's reports ...` and
+  `=== the log's last 56 KiB ...`.
+- *What stopped core 0, for good* (`psmac_fatal`, `struct psmac_core0` in `psmac.h`): the double bus fault's lines,
+  the halt itself and the exception Emu68 does not handle (`SYSHandler`) keep their text, and every heartbeat after
+  repeats it (`*** STOPPED N s ago, the 68k runs no more: ...`); `aurora68.log` starts with `=== core 0 STOPPED: ...`.
+- *Where core 0 is* when the 68k ran nothing for 5 s: in the data abort handler (an emulated access: the fault address
+  and the ARM PC) or in the translator (the 68k PC), and for how long; or `in none of the places marked` (translated
+  code, or a loop of its own). Two stores at the entry and one at the exit, no call.
+- *A 68k running with its mask at 7* that took no interrupt in 5 s while a level waits: the PC trail (1024 samples),
+  once a run of such beats (`the 68k runs with its interrupt mask at 7 ...`).
+- `mac.fataltest=N` (testbed): a made-up record at the Nth heartbeat, to see the report. Tried with an SD card image
+  (`CARD=`, `mac.logsave=10`): the STOPPED line at each heartbeat after the 12th, and `aurora68.log` (104 KB) with the
+  record at its top, 595 lines of the run from the kernel's first line without one heartbeat line, then the tail.
+
+**An idle stall in the testbed, not the owner's.** The solo board under QEMU with test 4's `vmlinux`, the virtio disk,
+the simulated WiFi in the shared mode and `tools/pinet.py` sending mDNS queries, ARP requests and pings, Linux left
+idle at a busybox shell (a line a minute, or `usleep`/`sleep` in a loop): in two runs of five (at 250 s and at 105 s
+of uptime; none in runs of 38 and 30 minutes) the 68k went on running, 6 to 8 MIPS, with SR $2700 and no interrupt
+taken from then on. The PC trail: `__hrtimer_run_queues` running the fair server's deadline timer again and again
+(`dl_task_timer`, with `dl_server_timer` inlined: `update_rq_clock`, `update_curr_idle`, `hrtimer_forward`,
+`enqueue_hrtimer`, `rb_erase`, and `ktime_get` reading VIA1's timer through `mac_read_clk`), in the timer tick with
+interrupts off. The loop leaves only when the timer's expiry passes the `basenow` the tick read at its start; with
+interrupts off VIA1's clocksource cannot pass its tick (its count of whole periods, `clk_total`, moves only in the
+timer interrupt), so a timer forwarded from a `now` that has fallen back, or not moved, stays at or below `basenow`.
+Linux's debug lines for the values (a patch of `__hrtimer_run_queues` and `dl_server_timer` that printed them after
+3,000 turns in one tick) did not come in two runs of 30 minutes with it, so the exact values are not known. The same
+JIT checked with a 64-bit arithmetic test (comparisons, subtraction, shifts, division of ktime-like and random
+values: 200,000 rounds, checksums equal to the same binary under `qemu-m68k`) shows no fault there. This stall keeps
+the 68k running, with bus cycles to the VIA on the SE; the owner's showed none, so it is another fault, or a later
+state of one. Fair-server runtime 0 (`/sys/kernel/debug/sched/fair_server/cpu0/runtime`) would take that timer
+away; not tried.
+
+## 12. Open
 
 - The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a
   millisecond each, section 6) remain. The stop of section 6's first try.
@@ -459,6 +513,8 @@ some seconds after `poweroff` before it is switched off, as under Mac OS.
 - On the real SE: Debian to its login prompt (section 7), the SE's keyboard (section 8), Linux 7.3.6 with DHCP, IPv6,
   SSH and apt over the Pi's WiFi in the shared mode (section 9), the USB keyboard at the console (section 10). The
   Bluetooth keyboard, and the virtio disk's speed on the Pi (test 4), are for the owner to report.
+- The owner's idle freeze (section 11): the cause is not known; test 5's log says what core 0 was doing. The
+  testbed's idle stall in the fair server's timer (section 11) is not understood either.
 - `views_update` refuses Linux's early MMU configuration (CRP 0 with SRE): harmless since the abort path follows TC
   (section 10), but a real 68030 accepts it, and the views are not rebuilt until the first process loads CRP.
 - Typing under Linux in the MAME SE: MAME's transceiver model is not the one Linux's driver expects (section 7).

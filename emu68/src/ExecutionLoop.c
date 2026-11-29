@@ -184,6 +184,8 @@ static inline int psmac_unit_space_ok(const struct M68KTranslationUnit *u)
 #define PSMAC_SPACE_OK(u) psmac_unit_space_ok(u)
 #else
 #define PSMAC_SPACE_OK(u) 1
+#define PSMAC_CORE0_IN(w, a, b) do { } while (0)
+#define PSMAC_CORE0_OUT() do { } while (0)
 #endif
 
 static uint32_t* LRU_FindBlock(struct LRU *lru, uint32_t address)
@@ -754,7 +756,9 @@ void JITLoop()
             uint32_t copyPC = ctx->PC;
 
             /* Get the code. This never fails */
+            PSMAC_CORE0_IN("the translator", copyPC, 0);
             unit = M68K_GetTranslationUnit((void*)(uintptr_t)copyPC);
+            PSMAC_CORE0_OUT();
 
 #if EMU68_USE_LRU
             LRU_InsertBlock(lru, unit);
@@ -811,7 +815,9 @@ void JITLoopWithCRC32()
 
         /* If unit was not found or was destroyed by VerifyUnit, translate it now */
         if (unlikely(node == NULL)) {
+            PSMAC_CORE0_IN("the translator", (uint32_t)(uintptr_t)ctx->PC, 1);
             node = M68K_GetTranslationUnit((uint16_t *)(uintptr_t)ctx->PC);
+            PSMAC_CORE0_OUT();
         }
 
         ARMCode = node->mt_ARMEntryPoint;

@@ -55,6 +55,25 @@ struct psmac_reply { uint8_t status, ipl, flags; uint32_t data; };
         if (psmac_new_ipl_ && psmac_new_ipl_ != psmac_old_ipl_) __asm__ volatile("dsb ishst; sev" ::: "memory"); \
     } while (0)
 
+/* Where core 0 is when it is not running translated code (29 November 2026, docs/27 section 11): the heartbeat says so
+   when the 68k has run nothing for 5 s, so that a 68k halted by a double bus fault, an exception core 0 could not
+   handle, and core 0 stuck in a handler (which one, since when, on what address) can be told apart from the log.
+   Stores only; psmac_bus.c prints them. psmac_core0_fatal records what stopped core 0 for good (psmac_fatal). */
+struct psmac_core0 {
+    const char *volatile what;         /* 0: none of the marked places */
+    volatile uint64_t since;           /* CNTPCT at the entry */
+    volatile uint64_t a, b;            /* the place's two figures (the fault address and the ARM PC, the 68k PC) */
+    volatile int stopped;              /* psmac_fatal was called: core 0 does not come back */
+    volatile uint64_t stopped_at;
+    char fatal[480];
+};
+extern struct psmac_core0 psmac_core0;
+static inline uint64_t psmac_core0_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(v)); return v; }
+#define PSMAC_CORE0_IN(w, x, y) do { psmac_core0.a = (x); psmac_core0.b = (y); psmac_core0.since = psmac_core0_now(); \
+        psmac_core0.what = (w); } while (0)
+#define PSMAC_CORE0_OUT() do { psmac_core0.what = 0; } while (0)
+void psmac_fatal(const char *fmt, ...);  /* psmac_bus.c: kprintf, and kept for every heartbeat and for aurora68.log */
+
 struct psmac_irqwatch {
     uint32_t taken[8];                 /* by level */
     uint32_t again;                    /* taken again at once: same level, PC and stack */

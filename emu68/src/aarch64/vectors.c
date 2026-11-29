@@ -2257,11 +2257,15 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
            invalid becomes a 68k bus error; anything else is emulated as before */
         extern int psmac_mmu_full;
         extern int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far);
+        PSMAC_CORE0_IN("the data abort handler (an emulated access)", far, elr);
         if (unlikely(psmac_mmu_full) && psmac_mmu_fault(ctx, elr, esr, far))
             handled = 1;
         else
 #endif
         handled = writeFault ? SYSPageFaultWriteHandler(vector, ctx, elr, spsr, esr, far) : SYSPageFaultReadHandler(vector, ctx, elr, spsr, esr, far);
+#ifdef PSMAC
+        PSMAC_CORE0_OUT();
+#endif
     }
     else if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x80000000)
     {
@@ -2417,7 +2421,12 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
 
     if (!handled)
     {
+#ifdef PSMAC
+        psmac_fatal("[JIT:SYS] Exception with vector %04x on CPU%d. ELR=%p, SPSR=%08x, ESR=%p, FAR=%p (68k PC %08x): not handled, "
+                    "the core stops here\n", vector, cpu_id, elr, spsr, esr, far, (uint32_t)SYSGetValueFromReg(18, ctx));
+#else
         kprintf("[JIT:SYS] Exception with vector %04x on CPU%d. ELR=%p, SPSR=%08x, ESR=%p, FAR=%p\n", vector, cpu_id, elr, spsr, esr, far);
+#endif
         kprintf("[JIT:SYS] Failed instruction: %08x\n", LE32(*(uint32_t*)elr));
         uint32_t *ptr = (uint32_t *)elr;
 

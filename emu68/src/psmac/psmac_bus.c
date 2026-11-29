@@ -118,6 +118,7 @@ static void scsi_trace(int op, uint32_t addr, uint32_t wdata, uint32_t rdata)
     else { kprintf("[SCSI] W %08x <- %02x (reg %u) PC %08x\n", addr, wdata & 0xff, (addr >> 4) & 7, __m68k_state ? BE32((uint32_t)(uintptr_t)__m68k_state->PC) : 0); last_addr = 0xffffffffu; }
 }
 
+static volatile int hb_printing;             /* the service core is in the heartbeat's block (log_putc's second ring) */
 static inline int on_service_core(void) { uint64_t id; __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(id)); return (id & 3) == 2; }
 static inline uint64_t cnt_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0":"=r"(v)); return v; }
 static inline uint64_t cnt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(v)); return v; }
@@ -882,6 +883,7 @@ void psmac_service_core(void)
         if (cnt_now() > next_hb && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
             psmac_errand(PSMAC_ERR_HEARTBEAT);
             svc_phase = 3;
+            hb_printing = 1;
             kprintf("[PSMAC] heartbeat: %u bus xfers (+%u, %u berr), last %08x, ipl %d%s | via %u scc %u scsi %u asc %u swim %u rbv %u fb %u other %u | PC %08x SR %04x\n", xfer_count, xfer_count - hb_last, bus_errors, last_addr, last_ipl, transport_none ? " (solo)" : transport_dead ? " TRANSPORT DEAD" : "",
                 dev_cnt[0], dev_cnt[1], dev_cnt[2], dev_cnt[3], dev_cnt[4], dev_cnt[5], dev_cnt[6], dev_cnt[7],
                 __m68k_state ? BE32((uint32_t)(uintptr_t)__m68k_state->PC) : 0, __m68k_state ? BE16(__m68k_state->SR) : 0);
@@ -909,6 +911,23 @@ void psmac_service_core(void)
                                     (uint32_t)((idle - idle_last) * 1000u / cnt_frq()), (unsigned long long)m->INT64, m->INTF.IPL,
                                     insn == insn_last && m->INT64 ? ": asserted, and no instruction run: the 68k was not woken" : "");
                         idle_last = idle;
+                    }
+                    {   /* core 0 when the 68k ran nothing (docs/27 section 11): stopped for good, or in which handler */
+                        uint64_t now0 = cnt_now(), f0 = cnt_frq();
+                        if (psmac_core0.stopped) {
+                            kprintf("[PSMAC]   *** STOPPED %u s ago, the 68k runs no more: %s\n",
+                                    (uint32_t)((now0 - psmac_core0.stopped_at) / f0), psmac_core0.fatal);
+                        } else if (insn == insn_last) {
+                            const char *w = psmac_core0.what;
+                            if (w) {
+                                kprintf("[PSMAC]   core 0 has been in %s for %u ms (%llx, %llx)\n", w,
+                                        (uint32_t)((now0 - psmac_core0.since) * 1000u / f0),
+                                        (unsigned long long)psmac_core0.a, (unsigned long long)psmac_core0.b);
+                            } else {
+                                kprintf("[PSMAC]   core 0 is in none of the places marked (the abort handler, the translator): "
+                                        "in translated code, or in a loop of its own\n");
+                            }
+                        }
                     }
                     { extern void psmac_mmu_full_stats(void); psmac_mmu_full_stats(); }
                     jit_steady = miss - miss_last < 50 && insn - insn_last > 50000000u;   /* running, not loading */
@@ -995,6 +1014,23 @@ void psmac_service_core(void)
                 kprintf("[PSMAC]   interrupts taken: level 1 %u, 2 %u, 4 %u, other %u; taken again at once %u; nested %u bytes deep%s",
                         w->taken[1], w->taken[2], w->taken[4], w->taken[3] + w->taken[5] + w->taken[6] + w->taken[7], w->again, w->deepest, w->deepest ? "" : "\n");
                 if (w->deepest) kprintf(" (at PC %08x)\n", w->deepest_pc);
+                {   /* a 68k that runs with its mask at 7 and took nothing for 5 s while a level waits (29 November 2026,
+                       docs/27 section 11: Linux idle in the testbed, in ktime_get and the timer code with SR $2700): the
+                       PC trail once a run of such beats, so that the loop is in the log */
+                    static uint64_t dr_insn; static int dr_said;
+                    uint64_t in = __m68k_state ? __m68k_state->INSN_COUNT : 0;
+                    uint32_t all = 0; for (int k = 1; k < 8; k++) all += w->taken[k];
+                    int masked = __m68k_state && ((BE16(__m68k_state->SR) >> 8) & 7) == 7;
+                    if (__m68k_state && in - dr_insn > 1000000u && !all && masked && __m68k_state->INT64) {
+                        if (!dr_said) {
+                            dr_said = 1;
+                            kprintf("[PSMAC] the 68k runs with its interrupt mask at 7 and took no interrupt in 5 s, level %u waiting: "
+                                    "PC trail follows\n", __m68k_state->INTF.IPL);
+                            pcring_dump();
+                        }
+                    } else if (all) dr_said = 0;
+                    dr_insn = in;
+                }
                 for (int k = 0; k < 8; k++) w->taken[k] = 0;
                 w->again = 0; w->deepest = 0;
             }
@@ -1024,6 +1060,11 @@ void psmac_service_core(void)
             }
             if (xfer_count == hb_last && !stall_dumped) { stall_dumped = 1; pcring_dump(); }
             { static uint32_t hb_n; if (++hb_n == pctrail_at) pcring_dump();
+              {   /* mac.fataltest=N (testbed): at the Nth heartbeat a made-up fatal record, to check the report and aurora68.log */
+                  static int ft = -1;
+                  if (ft < 0) { const char *o = psmac_option("mac.fataltest"); ft = 0; if (o) while (*o >= '0' && *o <= '9') ft = ft * 10 + (*o++ - '0'); }
+                  if (ft && hb_n == (uint32_t)ft) psmac_fatal("[PSMAC] mac.fataltest: a made-up fatal record at heartbeat %u\n", hb_n);
+              }
               if (ramdump_at && (hb_n == ramdump_at || (ramdump_every && hb_n > ramdump_at && (!ramdump_last || hb_n <= ramdump_last) && (hb_n - ramdump_at) % ramdump_every == 0))) {
                   uint32_t len = ramdump_mb << 20; if (len > ram_size) len = ram_size;
                   char pth[176]; int j = 0;               /* a '#' in PATH becomes the beat's number: one file per dump */
@@ -1043,6 +1084,7 @@ void psmac_service_core(void)
             psmac_mbox_heartbeat();
             if (no_declrom) kprintf("[PSMAC] *** NO DECLARATION ROM in the container: slot 9 is empty (no Pi screen, PiDisk or input) ***\n");
             hb_last = xfer_count; next_hb = cnt_now() + hb_period;
+            hb_printing = 0;
             psmac_errand(PSMAC_ERR_LOOP);
         }
         if (psmac_utrace.dump) {
@@ -2354,9 +2396,16 @@ void psmac_console_putc(uint8_t c);     /* psmac_display.c: the same text on the
 static uint8_t log_early[PSMB_LOG_SIZE];
 static uint32_t log_head;
 static volatile uint8_t *log_win;            /* the window's struct psmb_log, once attached */
+/* The same text without the heartbeat's reports (29 November 2026, docs/27 section 11): the heartbeat writes some 7 KB
+   every 5 s, so the ring above holds under a minute, and a line said once (a double bus fault, an exception core 0 could
+   not handle, a driver's complaint) was gone from aurora68.log before anyone saved it. This ring keeps everything else
+   from the start, its last 64 KiB; psmac_card.c writes it into aurora68.log ahead of the ring's tail. */
+static uint8_t ev_ring[PSMB_LOG_SIZE];
+static uint32_t ev_head;
 static void log_putc(uint8_t c)
 {
     if (c == '\r') return;
+    if (!(hb_printing && on_service_core())) ev_ring[ev_head++ % PSMB_LOG_SIZE] = c;
     volatile uint8_t *w = log_win;
     if (!w) { log_early[log_head++ % PSMB_LOG_SIZE] = c; return; }
     w[PSMB_OFF_LOGDATA - PSMB_OFF_LOG + log_head % PSMB_LOG_SIZE] = c;
@@ -2378,6 +2427,36 @@ void psmac_log_attach(uint8_t *win)
     log_win = w;
 }
 /* psmac_card.c (aurora68.log): the ring's bytes, oldest first, at most max; returns how many */
+struct psmac_core0 psmac_core0;
+static uint32_t fatal_n;
+static void fatal_putc(void *d, char c)
+{
+    (void)d;
+    if (c != '\n' && fatal_n < sizeof psmac_core0.fatal - 1) psmac_core0.fatal[fatal_n++] = c;
+}
+void psmac_fatal(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vkprintf(fmt, ap);
+    va_end(ap);
+    if (!psmac_core0.stopped) {                  /* the first one: what came after may be its consequence */
+        va_start(ap, fmt);
+        fatal_n = 0;
+        vkprintf_pc(fatal_putc, 0, fmt, ap);
+        psmac_core0.fatal[fatal_n] = 0;
+        va_end(ap);
+        psmac_core0.stopped_at = cnt_now();
+        __atomic_store_n(&psmac_core0.stopped, 1, __ATOMIC_RELEASE);
+    }
+}
+uint32_t psmac_log_events_copy(uint8_t *out, uint32_t max)
+{
+    uint32_t head = __atomic_load_n(&ev_head, __ATOMIC_ACQUIRE), n = head < PSMB_LOG_SIZE ? head : PSMB_LOG_SIZE;
+    if (n > max) n = max;
+    for (uint32_t i = head - n, k = 0; i != head; i++, k++) out[k] = ev_ring[i % PSMB_LOG_SIZE];
+    return n;
+}
 uint32_t psmac_log_copy(uint8_t *out, uint32_t max)
 {
     uint32_t head = __atomic_load_n(&log_head, __ATOMIC_ACQUIRE), n = head < PSMB_LOG_SIZE ? head : PSMB_LOG_SIZE;
