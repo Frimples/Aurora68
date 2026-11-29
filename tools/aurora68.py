@@ -461,10 +461,17 @@ def crc16(b):
         return crc_xmodem(b)
 
 
-def macbinary_make(name, ftype, creator, flags, data, rsrc):
-    """a MacBinary II file (bytes) from a name, type, creator, Finder flags and the two forks"""
+def mac_time(t=None):
+    """a time as the classic Mac keeps it: seconds since 1904 in local time, not UTC (the Mac's clock is local)"""
+    t = time.time() if t is None else t
+    return int(t + time.localtime(t).tm_gmtoff) + 2082844800
+
+
+def macbinary_make(name, ftype, creator, flags, data, rsrc, mtime=None):
+    """a MacBinary II file (bytes) from a name, type, creator, Finder flags and the two forks; mtime (Unix seconds)
+    for both dates, now when not given"""
     nm = name.encode('mac_roman', 'replace')[:63]
-    now = int(time.time()) + 2082844800            # seconds since 1904, the Mac's epoch
+    now = mac_time(mtime)
     h = bytearray(128)
     h[1] = len(nm)
     h[2:2 + len(nm)] = nm
@@ -559,7 +566,8 @@ def native_forks(local):
     flags = struct.unpack('>H', finfo[8:10])[0] if len(finfo) >= 10 else 0
     with open(local, 'rb') as f:
         data = f.read()
-    return macbinary_make(os.path.basename(local).replace(':', '-')[:31], ftype, creator, flags, data, rsrc)
+    return macbinary_make(os.path.basename(local).replace(':', '-')[:31], ftype, creator, flags, data, rsrc,
+                          os.path.getmtime(local))
 
 
 def native_mac_forks(local):
