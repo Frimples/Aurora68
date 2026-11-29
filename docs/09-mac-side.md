@@ -425,6 +425,13 @@ config.txt read (it includes aurora68-display.txt), ...; a new mode waits to be 
 new HDMI mode waits to be kept`, `[MAC] A68 Display: ...`, and from the heartbeat `display 1 (HDMI): ...
 VideoCore N frames in 5 s, longest U us in B bands, turned 90` for a rotated screen.
 
+### MacMAME's quit (29 November 2026)
+MacMAME 0.28 hung at quit on the SE with the sound card as the output device: its AsgardESS sound code waits at
+quit for its double buffer's doubleBackProc, which Sound Manager 3.0 calls only while the output device asks the
+mixer for samples, and Aurora68 Sound stopped asking at the first empty answer. Aurora68 Sound now keeps asking
+every 10 ms while the mixer has a source (AddSource less RemoveSource) and stops only when it has none. docs/08
+item 152 is the record; `mac.sndgap=N` (testbed) makes the component take one empty answer to try it.
+
 ## Aurora68 Play: MP3, AIFF and WAV on the sound card (21 November 2026)
 The user's SE plays the Mac's sound in stereo on HDMI (above); they wanted to play MP3 files. System 7.1
 on a 68k has no MP3 player, the test image has no sound-file player at all, and third-party Mac software

@@ -114,6 +114,7 @@ enum { OUT_OFF, OUT_HDMI, OUT_JACK, OUT_FILE };
 static int opt_read, out_want = OUT_HDMI, out_kind = OUT_OFF, card_on = 1;
 static uint32_t out_rate = 48000, test_secs;
 static int test_card;
+static uint32_t gap_beats;                   /* mac.sndgap=N: at the Nth heartbeat with the card playing, one empty answer */
 static int str_spk;                           /* mac.sestream=on: the SE's speaker plays the stream too (below, mix_frame) */
 static const char *dump_path;
 static void options(void)
@@ -126,6 +127,11 @@ static void options(void)
     if ((v = psmac_option("mac.audiodump")) && v[0]) { dump_path = v; out_want = OUT_FILE; }
     if ((v = psmac_option("mac.sndcard")) && v[0] == 'o' && v[1] == 'f') card_on = 0;
     if ((v = psmac_option("mac.sestream")) && v[0] == 'o' && v[1] == 'n') str_spk = 1;
+    if ((v = psmac_option("mac.sndgap"))) {
+        while (*v >= '0' && *v <= '9') {
+            gap_beats = gap_beats * 10 + (uint32_t)(*v++ - '0');
+        }
+    }
     if ((v = psmac_option("mac.audiotest"))) {
         if (v[0] == 'c') test_card = 1;
         else { uint32_t n = 0; while (*v >= '0' && *v <= '9') n = n * 10 + (uint32_t)(*v++ - '0'); test_secs = n ? n : 3; }
@@ -1203,10 +1209,28 @@ void psmac_audio_report(void)
     if (!started || out_kind == OUT_OFF) return;
     uint32_t gap_ms = (uint32_t)(poll_gap_max * 1000u / hz());
     poll_gap_max = 0;
-    kprintf("[PSMAC]   audio: %s %u Hz, %u blocks%s | ASC %u starts, %u samples, %u wavetable, %u underruns, %u dropped | card %u frames, %u underruns, queued %d, volume %08x | %u clipped | core 1's longest wait %u ms, %u over 32 ms\n",
+    kprintf("[PSMAC]   audio: %s %u Hz, %u blocks%s | ASC %u starts, %u samples, %u wavetable, %u underruns, %u dropped | card %u frames, %u underruns, queued %d, volume %08x (Mac: %s, %u opens, %u starts, %u feeds) | %u clipped | core 1's longest wait %u ms, %u over 32 ms\n",
             out_kind == OUT_HDMI ? "HDMI" : out_kind == OUT_JACK ? "jack" : "file", out_rate, out_kind == OUT_FILE ? dump_blocks : blocks_filled,
             dma_ch >= 0 ? (late_fills ? " (some filled late)" : "") : "", asc.starts, asc.samples, asc.wt_samples, asc.underruns, asc_dropped,
-            card_frames, card ? card->underruns : 0, card ? (int)(card->head - card->tail) : 0, card_vol, clips, gap_ms, poll_gaps_late);
+            card_frames, card ? card->underruns : 0, card ? (int)(card->head - card->tail) : 0, card_vol,
+            card && card->state ? "playing" : "idle", card ? card->opens : 0, card ? card->starts : 0, card ? card->feeds : 0,
+            clips, gap_ms, poll_gaps_late);
+    if (gap_beats && card && card->state) {    // mac.sndgap=N (testbed): the Mac's component sees the mixer give nothing once
+        static uint32_t playing_beats;
+        if (++playing_beats == gap_beats) {
+            card->gap = 1;
+            kprintf("[PSMAC]   sound: mac.sndgap: the sound component takes one empty answer from the mixer now\n");
+        }
+    }
+    if (card && card->calls) {                 // the component's last calls (mac/pisound.s), oldest first
+        uint32_t n = card->calls, k = n > 12 ? n - 12 : 0;
+        kprintf("[PSMAC]   sound component: %u calls, the last:", n);
+        for (; k < n; k++) {
+            uint16_t c = card->ring[k % 12];
+            kprintf(" %x%s", c >> 4, (c & 1) ? "!" : "");
+        }
+        kprintf(" (GetInfo '%.4s', SetInfo '%.4s')\n", (const char *)&card->get_sel, (const char *)&card->set_sel);
+    }
     if (str && str_used) {
         static const char *const sn[] = { "idle", "playing", "paused", "ended", "error" };
         uint32_t s = str->state < 5 ? str->state : 4;

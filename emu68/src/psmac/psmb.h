@@ -245,13 +245,16 @@ struct psmb_sound {
     uint32_t tail;                           /* Pi: frames taken from the ring */
     uint32_t underruns;                      /* Pi: frames the ring did not have while the Mac said it was playing */
     uint32_t test;                           /* Pi: mac.audiotest=card: the extension plays its stereo test at start */
-    uint32_t pad0[3];
+    uint32_t gap;                            /* Pi: mac.sndgap=N (testbed): the component takes one empty answer, then 0 */
+    uint32_t pad0[2];
     uint32_t head;                           /* Mac: frames written into the ring */
     uint32_t state;                          /* Mac: 1 while the Sound Manager plays (an empty ring is then an underrun) */
     uint32_t volume;                         /* Mac: left << 16 | right, $0100 full (the Sound Manager's 'hvol' scale) */
     uint32_t sm_version;                     /* Mac: the Sound Manager's version (NumVersion), for the log */
     uint32_t opens, starts, feeds;           /* Mac: counters for the log */
-    uint32_t pad1[9];
+    uint32_t calls;                          /* Mac: the component's calls, counted */
+    uint16_t ring[12];                       /* Mac: the last 12 calls, selector << 4 | 1 when it failed */
+    uint32_t get_sel, set_sel;               /* Mac: the last GetInfo's and SetInfo's selectors */
 };
 
 /* ---- the HDMI monitor, for PiDisplay (21 November 2026, docs/10 "PiDisplay") ----------------------------

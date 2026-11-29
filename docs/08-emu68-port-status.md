@@ -7801,3 +7801,34 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      under Mac OS), a USB keyboard and mouse through this path, and A/UX's Finder driven end to end in the emulator.
      The counters line names what only the real SE can produce: commands the transceiver pre-empted, events lost to
      a new command or never taken, events put off for the real transceiver.
+
+152. **MacMAME's quit: a sound device that stopped asking (29 November 2026).** The owner's SE (System 7.1, the
+     sound card as the output device) hung when MacMAME 0.28 quit: the pointer moved, nothing else. The log had the
+     68k at full speed at one PC, `link a6,#0; move.b #1,stop; tst.b running; bne` at the end of a routine whose
+     MacsBug name ends "...ackStart", and the card's frame counter frozen. MacMAME's resource fork (CODE 1, names
+     kept) says what it is: AsgardESS_DoubleBackStop sets a stop flag and waits for AsgardESS's doubleBackProc to
+     answer it (the proc marks the buffer the last, `dbFlags |= dbLastBuffer`, and clears the running flag); the
+     double buffer is started by AsgardESS_DoubleBackStart (SndNewChannel, then SndPlayDoubleBuffer) from
+     osd_init_sound when a game is chosen. Sound Manager 3.0 refills a double buffer, and calls its
+     doubleBackProc, only while the output device asks the mixer for samples (SoundComponentGetSourceData).
+     Aurora68 Sound (`mac/pisound.s`) stopped its Time Manager task at the first empty answer and waited for
+     StartSource or PlaySourceBuffer to start it again; a double buffer sends neither while it plays, so one empty
+     answer while MacMAME's buffer was playing stopped its doubleBackProc for good, and the quit waited for ever.
+   - *In the testbed* (solo board, MacMAME on a scratch image, empty folders in its Roms folder so that the game
+     list has entries; Play gives "Unable to open ROM", which still starts and stops the sound): MacMAME played
+     and quit cleanly, since QEMU's timing gave no empty answer. `mac.sndgap=N` (new, testbed) makes the component
+     take one empty answer at the Nth heartbeat with the card playing: with it the old component stopped (the
+     card's frames frozen, the Mac's state idle) and MacMAME's quit hung at exactly the owner's PC pattern
+     (`13fc 0001 ... 4a39 ... 66f0`, SR $2010).
+   - *The fix* (`mac/pisound.s`): the component counts the mixer's sources (AddSource less RemoveSource); an empty
+     answer with a source still there sets the card's state to idle (so the Pi counts no underruns) but keeps the
+     task asking every 10 ms; with no source left it stops as before, and Close clears the count. With
+     `mac.sndgap=2` the card's frames went on after the gap and MacMAME quit to the Finder.
+   - *What the log shows now* (`psmac_audio.c`): the audio line adds the component's own counters, "(Mac: playing,
+     3 opens, 1 starts, 4383 feeds)", and a "sound component:" line lists its last 12 calls by selector (`101`
+     AddSource, `105` StartSource, `106` StopSource, `108` PlaySourceBuffer, `fff`/`ffe` Open and Close, a `!`
+     after one that failed) with the last GetInfo and SetInfo selectors (psmb.h, struct psmb_sound: `calls`,
+     `ring`, `get_sel`, `set_sel`, and the Pi's `gap`).
+   - Not yet seen on the SE itself; why the mixer answered empty there (a call made while the Sound Manager was
+     busy at application level, MacMAME's 'volu' SetInfo calls) is not known and no longer matters to the quit.
+

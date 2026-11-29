@@ -60,6 +60,7 @@
 	.equ	S_OUTKIND, 20
 	.equ	S_TAIL, 24
 	.equ	S_TEST, 32
+	.equ	S_GAP, 36			| mac.sndgap (testbed): take one empty answer
 	.equ	S_HEAD, 48
 	.equ	S_STATE, 52
 	.equ	S_VOLUME, 56
@@ -67,6 +68,10 @@
 	.equ	S_OPENS, 64
 	.equ	S_STARTS, 68
 	.equ	S_FEEDS, 72
+	.equ	S_CALLS, 76			| the component's calls, counted (the log's trace)
+	.equ	S_RING, 80			| the last 12: selector << 4 | 1 when it failed
+	.equ	S_GETSEL, 104			| the last GetInfo's selector
+	.equ	S_SETSEL, 108			| the last SetInfo's selector
 	| SoundComponentData
 	.equ	D_CHANNELS, 8
 	.equ	D_SIZE, 10
@@ -377,6 +382,7 @@ g_tm:	.long	0				| the Time Manager task: qLink
 g_mixer: .long	0				| the Apple Mixer this device takes its samples from
 g_src:	.long	0				| the mixer's current SoundComponentData, part used
 g_running: .short 0				| the Sound Manager is playing: keep feeding
+g_sources: .short 0				| sources on the mixer (AddSource less RemoveSource): feed_stop keeps asking
 g_primed: .short 0				| the task is queued
 g_inst:	.short	0				| the task is installed
 g_test:	.long	0				| test frames still to write (mac.audiotest=card)
@@ -410,15 +416,29 @@ comp_entry:
 	cmp.w	#0x108,%d0
 	beq	c_playbuf
 	cmp.w	#0x101,%d0
-	beq	c_delegate			| AddSource, RemoveSource
+	beq	c_addsrc			| AddSource, RemoveSource: counted (feed_stop)
 	cmp.w	#0x102,%d0
-	beq	c_delegate
+	beq	c_remsrc
 	cmp.w	#0x106,%d0
 	beq	c_delegate			| StopSource, PauseSource
 	cmp.w	#0x107,%d0
 	beq	c_delegate
 c_bad:	move.l	#badSelector,%d0
 c_ret:	move.l	%d0,52(%sp)
+	move.l	48(%sp),%a0			| the trace: the selector and whether it failed, for the Pi's log
+	move.w	2(%a0),%d1
+	lsl.w	#4,%d1
+	tst.l	%d0
+	beq.s	1f
+	addq.w	#1,%d1
+1:	bsr	card
+	move.l	S_CALLS(%a2),%d2
+	addq.l	#1,S_CALLS(%a2)
+	divul.l	#12,%d3:%d2
+	move.l	%d3,%d2
+	add.w	%d2,%d2
+	lea	S_RING(%a2),%a0
+	move.w	%d1,(%a0,%d2.w)
 	movem.l	(%sp)+,%d3-%d7/%a2-%a6
 	rtd	#8
 
@@ -439,7 +459,7 @@ c_open:	| Open(self): the storage is the resident block itself
 	move.w	%d1,%d0
 	move.l	%d0,S_VOLUME(%a2)
 	moveq	#0,%d0
-	bra.s	c_ret
+	bra	c_ret
 c_close:
 	bsr	feed_remove
 	lea	g_mixer(%pc),%a0
@@ -454,7 +474,7 @@ c_close:
 	.short	_SoundDispatch
 	addq.l	#2,%sp
 1:	moveq	#0,%d0
-	bra.s	c_ret
+	bra	c_ret
 c_cando:
 	move.w	4(%a3),%d1
 	lea	can_list(%pc),%a0
@@ -463,9 +483,9 @@ c_cando:
 	cmp.w	%d0,%d1
 	bne.s	1b
 	moveq	#1,%d0
-	bra.s	c_ret
+	bra	c_ret
 2:	moveq	#0,%d0
-	bra.s	c_ret
+	bra	c_ret
 c_version:
 	move.l	#0x00010000,%d0
 	bra	c_ret
@@ -502,6 +522,7 @@ c_getsource:	| GetSource(self, sourceID, VAR source)
 c_getinfo:	| GetInfo(self, sourceID, selector, infoPtr): the hardware's own answers, the rest the mixer's
 	move.l	4(%a3),%a4			| infoPtr
 	move.l	8(%a3),%d1			| selector
+	move.l	%d1,S_GETSEL(%a2)
 	cmp.l	#0x6368616E,%d1			| 'chan'
 	bne.s	1f
 	move.w	#2,(%a4)
@@ -552,6 +573,7 @@ gi_mem:	moveq	#-108,%d0			| memFullErr
 c_setinfo:	| SetInfo(self, sourceID, selector, infoPtr): the value itself in infoPtr for these
 	move.l	4(%a3),%d2
 	move.l	8(%a3),%d1
+	move.l	%d1,S_SETSEL(%a2)
 	cmp.l	#0x68766F6C,%d1			| 'hvol': left << 16 | right, $0100 full
 	bne.s	1f
 	move.l	%d2,S_VOLUME(%a2)
@@ -595,6 +617,20 @@ c_playbuf:	| PlaySourceBuffer(self, sourceID, pb, actions): unless it starts pau
 c_delegate:
 	bsr.s	delegate
 	bra	c_ret
+c_addsrc:	| AddSource(self, VAR sourceID): a channel's source on the mixer, while it has one
+	bsr.s	delegate
+	tst.l	%d0
+	bne	c_ret
+	lea	g_sources(%pc),%a0
+	addq.w	#1,(%a0)
+	bra	c_ret
+c_remsrc:	| RemoveSource(self, sourceID)
+	bsr.s	delegate
+	lea	g_sources(%pc),%a0
+	tst.w	(%a0)
+	beq	c_ret
+	subq.w	#1,(%a0)
+	bra	c_ret
 | DelegateComponentCall(params, mixer); badComponentSelector without a mixer
 delegate:
 	move.l	g_mixer(%pc),%d0
@@ -634,6 +670,8 @@ feed_install:
 	.short	_InsXTime
 1:	rts
 feed_remove:
+	lea	g_sources(%pc),%a0
+	clr.w	(%a0)
 	lea	g_inst(%pc),%a0
 	tst.w	(%a0)
 	beq.s	1f
@@ -716,7 +754,11 @@ feed:
 	move.l	%d0,%a6
 	tst.l	D_COUNT(%a6)
 	bne.s	4f
-3:	move.l	g_mixer(%pc),%d0
+3:	tst.l	S_GAP(%a2)			| mac.sndgap (testbed): this answer is empty
+	beq.s	31f
+	clr.l	S_GAP(%a2)
+	bra	feed_stop
+31:	move.l	g_mixer(%pc),%d0
 	beq	feed_stop
 	subq.l	#4,%sp
 	move.l	%d0,-(%sp)
@@ -773,11 +815,18 @@ feed:
 	move.l	#1,S_STATE(%a2)			| playing, from the first frames on (an empty ring is an underrun now)
 	bra	1b
 9:	rts
-feed_stop:	| the mixer has nothing: the Sound Manager has stopped; the Pi plays out what is queued
+feed_stop:	| the mixer has nothing now: the Pi plays out what is queued. With no source on the mixer the
+		| Sound Manager has stopped and the task stops with it (StartSource or PlaySourceBuffer start it
+		| again). With a source still there it keeps asking every 10 ms: an empty answer can be a passing
+		| one, and a double buffer (SndPlayDoubleBuffer) is only refilled, its doubleBackProc only called,
+		| while the device asks. MacMAME 0.28 met one and waited at quit for ever for a doubleBackProc
+		| call that never came (docs/09, "MacMAME's quit").
+	clr.l	S_STATE(%a2)
+	move.w	g_sources(%pc),%d0
+	bne.s	1f
 	lea	g_running(%pc),%a0
 	clr.w	(%a0)
-	clr.l	S_STATE(%a2)
-	rts
+1:	rts
 feed_test:	| d0 frames of test left: 441 Hz (100 frames) left, 882 Hz (50 frames) right, quarter scale
 	cmp.l	%d0,%d6
 	bls.s	1f
