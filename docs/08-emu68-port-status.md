@@ -7914,7 +7914,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      `mac/c/traps.txt`): Aurora68 Log, Play, Display, Status, Slots, Video, Apple II and PC. With one of them in front
      the dialog now comes as it does from the Finder (built and checked statically; the testbed's disk has the old
      programs, so the run above is the Finder's dialog). The dialog's Two-Sided initializes the disk as 800K, which
-     is how the owner's HD disks become disks his SE can use.
+     is how the owner's HD disks become disks their SE can use.
    - *The floppy's late bytes.* A tester's SE with floppy write test 2 wrote to a Floppy Emu on the external port:
      `writes since the start: 14340 bytes in 19 runs (7 with a late byte or an underrun), 3430 polls found an
      underrun, 20 unpolled, 0 after a poll that said full | the work of a byte: 14.8-20 us 21, 20-32 1, over 32 11;
