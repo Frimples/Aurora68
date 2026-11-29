@@ -534,7 +534,71 @@ Tux logo in its colours on the solo board's run. 200 lines took 11.9 s there (2.
 Without `mac.linux=` nothing changes (both new paths ask for it): System 7.1 on the solo board reached the Finder at
 28.8 s with this kernel.
 
-## 13. Open
+## 13. The second freeze: a block's call frame lost after its C helper (29 November 2026)
+
+**What happened.** Test 6's `kernel8.img` (test 4's `vmlinux`, Linux on HDMI): the owner used the Bluetooth keyboard,
+then the SE's own ADB keyboard, and the SE froze. Test 5's log caught it this time: `aurora68.log` started with
+`=== core 0 STOPPED: [JIT:SYS] Exception with vector 0200 ... ELR=0xffffff80002b4648 ... ESR=0x96000044,
+FAR=0xefc3e4d88001d278`, and `Unhandled page fault: opcode 781f8fbe` with Emu68's register dump. The ARM instruction
+is `strh w30, [x29, #-8]!` in `M68K_Exception` (`M68k_ExceptionEntry.c`): the first word of an exception's frame
+pushed onto A7, and A7 (x29) held `0xefc3e4d8_8001d280`, a 32-bit value with another 32-bit value in its upper half.
+
+**What the registers say.** The kernel was rebuilt from 9e3531f in a separate worktree; the code around the fault
+is byte for byte the owner's. x19 to x29 (the 68k's D0-D7 and A5-A7) all held two 32-bit fields of `struct M68KState`
+each: x20 = D0:D1, x21 = D2:D3 ... x27 = A6:A7, x28 = MSP:ISP, x29 = USP:PC; x18 (the PC) and x19 the two words in
+front of it; x5 to x17 words of the JIT loop's, `MainLoop`'s and `M68K_StartEmu`'s frames (`MainLoop`'s return
+address into `M68K_StartEmu`, `M68K_StartEmu`'s own, the context pointer). That is the reload a block makes after its
+call into C (`ldp x2, x3, [sp, #16]` ... `ldp x28, x29, [sp, #224]`, `ldr x30, [sp, #240]`, `ldp x0, x1, [sp], #256`)
+run with sp at `JITLoopWithCRC32`'s own level, 0x7fd80, instead of 256 bytes below it: `__m68k` is a local of
+`M68K_StartEmu` just above the loops' frames, so the slots the reload reads lie on it. What followed fits the exact
+FPU's call (`EMIT_FPU_exact`): its exception path passed the reloaded `sr` and `ret` registers (0x7fe20, 0x7fe84,
+the context pointer and a pointer beside it) to `M68K_Exception` as the SR and the format word; with the S bit set
+in that "SR" there was no stack switch, and the frame went to the reloaded A7. The first freeze (section 11) shows the
+same thing earlier on: its saved context held `MainLoop`'s frame (the return address into `M68K_StartEmu` at D4:D5,
+the context pointer at A2:A3), so frames had been built on `__m68k`.
+
+So the part of a block after its C call ran without the part before it, at the JIT loop's level. How it was reached
+is not known yet. Read and ruled out: the loops (`JITLoop`, `JITLoopWithCRC32`) call only a unit's
+`mt_ARMEntryPoint`, which only the translator and `SYSValidateUnit` (the soft flush's tag, not used here) set; a block's
+`ret` follows the reload of x30; every 256-byte call sequence (`EMIT_FPU_exact`, `EMIT_PMMU_full`, `EMIT_MOVES_full`,
+the fetch fault, `check_cacr`, `psmac_emit_mmu_call`) pushes before it calls; the bus error's return into the loop
+(`psmac_mmu_fault`) requires x30 to follow the loop's `blr x12`; the exact FPU's guard (`__builtin_setjmp` in
+`psmac_fpu_exec`, `psmac_helper_fault_landing`) restores psmac_fpu_exec's own stack pointer and returns through its
+normal epilogue; the exception vectors save and restore what they push. The testbed has not shown it: Linux on the
+solo board under QEMU with the virtio disk, the simulated WiFi and two workloads (disk, `ls -R`, pings and forks for
+28 rounds; FPU-heavy `awk` in parallel with forks for 22 rounds and then 2 more runs) gave no stack difference.
+
+**What test 8 does about it.**
+
+- *The frame is marked and checked* (`psmac_emit_frame_mark`, `psmac_emit_frame_check` in `psmac_mmufault.c`, used by
+  `EMIT_FPU_exact`, `EMIT_PMMU_full`, `EMIT_MOVES_full` and the fetch fault): the block writes a mark into the frame's
+  unused last slot (sp + 248) before the call and compares it right after the call, before anything is loaded back.
+  A missing mark is a `BRK #0x6868`. `psmac_frame_lost` (from `SYSHandler`) logs it with the unit (its 68k address, its
+  entry, its code) and how the code was reached: through the loop's `blr x12` (then the unit's entry led into the
+  middle of its code) or the helper's return (then the helper came back with the stack 256 bytes up). If the stack
+  pointer is the loop's and x30 the loop's return address, nothing of the 68k's state has been touched yet: the unit is
+  orphaned (its 68k address set to $FFFFFFFF, so the address is translated afresh) and the loop resumes as if the block
+  had ended at its start. Anything else is a `psmac_fatal` record and core 0 stops, before the registers come from the
+  wrong place. Six instructions per FPU, PMMU or MOVES instruction, beside a call into C.
+- *The loop checks the entry it calls* (`JITLoopWithCRC32`, `psmac_bad_entry`): a unit whose `mt_ARMEntryPoint` is not
+  the start of its code is said, counted and put right before it runs.
+- *Core 0's stack pointer is watched* (`struct psmac_spwatch` in `psmac.h`): set at each entry of the JIT loops,
+  compared after every block and in the abort paths that send the CPU back into the loop (a bus error delivered from a
+  block, a unit validated again); a difference is said at once (the first eight) and summed up in every heartbeat.
+- The heartbeat says `blocks' call frames missing after a C helper: N (M recovered); units with a wrong entry: K`
+  whenever one of them is not zero.
+- `mac.frametest=N` (testbed, `psmac_fpu.c`): at the Nth call of the exact FPU the return address into the block is
+  kept and the loop enters that block there once, without its frame. On the solo board with the FPU workload:
+  `a block's call frame is missing after its C helper (#1) ... reached through the JIT loop's blr x12 ... unit ... for
+  68k 0000a4f4`, recovered; Linux went on through 6 more rounds of the workload with no other line.
+
+Checked: System 7.1 on the solo board reaches the Finder (29.6 s); Linux with the workloads above shows no mark
+missing and no stack difference (9 rounds of the FPU workload with the final kernel); A/UX and the MAME SE were not
+run with these changes. That last run met Linux's own `WARNING: kernel/time/hrtimer.c:1098 at hrtimer_forward` from
+`dl_task_timer` in the timer tick (an enqueued timer forwarded), the fair server's timer again (section 11's idle
+stall); Linux went on.
+
+## 14. Open
 
 - The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a
   millisecond each, section 6) remain. The stop of section 6's first try.
@@ -555,11 +619,11 @@ Without `mac.linux=` nothing changes (both new paths ask for it): System 7.1 on 
 - Restart: Linux's `reboot` jumps into the IIci ROM, which starts Mac OS; `mac.linux=` takes effect at the next start
   of the Pi.
 - On the real SE: Debian to its login prompt (section 7), the SE's keyboard (section 8), Linux 7.3.6 with DHCP, IPv6,
-  SSH and apt over the Pi's WiFi in the shared mode (section 9), the USB keyboard at the console (section 10). The
-  Bluetooth keyboard, and the virtio disk's speed on the Pi (test 4), are for the owner to report.
-- The owner's idle freeze (section 11): the cause is not known; test 5's log says what core 0 was doing. The
-  testbed's idle stall in the fair server's timer (section 11) is not understood either and remains open (test 5 ran
-  several hours idle on the owner's SE without freezing).
+  SSH and apt over the Pi's WiFi in the shared mode (section 9), the USB and Bluetooth keyboards at the console, the
+  virtio disk at 9.7 MB/s read and 2.4 MB/s written (section 10), Linux on HDMI (section 12, test 6).
+- The owner's freezes (sections 11 and 13): a block's code after its C call ran without its frame, at the JIT loop's
+  level; how it got there is not known. Test 8 catches it at that point, recovers when it safely can, and says how
+  the code was reached. The testbed's idle stall in the fair server's timer (section 11) is not understood either.
 - `views_update` refuses Linux's early MMU configuration (CRP 0 with SRE): harmless since the abort path follows TC
   (section 10), but a real 68030 accepts it, and the views are not rebuilt until the first process loads CRP.
 - Typing under Linux in the MAME SE: MAME's transceiver model is not the one Linux's driver expects (section 7).

@@ -2271,6 +2271,10 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
     {
         if ((far >> 56) == 0xaa)
         {
+#ifdef PSMAC
+            {   uint64_t sp_at = (uint64_t)(uintptr_t)ctx + 160;   /* the jump into the unit came from the JIT loop's level */
+                if (unlikely(sp_at != psmac_spwatch.loop_sp)) psmac_sp_mismatch(3, sp_at, elr, SYSGetValueFromReg(30, ctx), (uint32_t)SYSGetValueFromReg(18, ctx)); }
+#endif
             handled = SYSValidateUnit(vector, ctx, elr, spsr, esr, far);
         }
     }
@@ -2419,6 +2423,11 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
         }
     }
 
+#ifdef PSMAC
+    /* the BRK of a block whose call frame is missing after its C helper (psmac_mmufault.c, psmac_emit_frame_check) */
+    if (!handled && (esr >> 26) == 0x3c && (esr & 0xffff) == PSMAC_FRAME_BRK)
+        handled = psmac_frame_lost(ctx, elr);
+#endif
     if (!handled)
     {
 #ifdef PSMAC

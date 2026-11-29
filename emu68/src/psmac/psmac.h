@@ -72,6 +72,21 @@ static inline uint64_t psmac_core0_now(void) { uint64_t v; __asm__ volatile("mrs
 #define PSMAC_CORE0_IN(w, x, y) do { psmac_core0.a = (x); psmac_core0.b = (y); psmac_core0.since = psmac_core0_now(); \
         psmac_core0.what = (w); } while (0)
 #define PSMAC_CORE0_OUT() do { psmac_core0.what = 0; } while (0)
+/* Core 0's stack pointer in the JIT loop (29 November 2026, docs/27 section 13): set at each entry of JITLoop and
+   JITLoopWithCRC32; the loop and the abort paths that send the CPU back into it (a bus error delivered from a block,
+   a unit validated again) compare the stack pointer they see with it, and the heartbeat reports a difference. */
+struct psmac_spwatch {
+    volatile uint64_t loop_sp;         /* the JIT loop's sp, set at its entry */
+    volatile uint32_t loop_bad, abort_bad;
+    volatile uint64_t first_sp, first_loop_sp, first_elr, first_x30;
+    volatile uint32_t first_pc, first_kind;   /* kind: 1 the loop after a block, 2 a bus error's return, 3 a unit validated */
+};
+extern struct psmac_spwatch psmac_spwatch;
+static inline uint64_t psmac_read_sp(void) { uint64_t v; __asm__ volatile("mov %0, sp" : "=r"(v)); return v; }
+void psmac_sp_mismatch(int kind, uint64_t sp, uint64_t elr, uint64_t x30, uint32_t pc);
+#define PSMAC_FRAME_BRK 0x6868              /* psmac_emit_frame_check's BRK (psmac_mmufault.c) */
+int psmac_frame_lost(uint64_t *ctx, uint64_t elr);
+void psmac_frame_stats(uint32_t *lost, uint32_t *recovered);
 void psmac_fatal(const char *fmt, ...);  /* psmac_bus.c: kprintf, and kept for every heartbeat and for aurora68.log */
 
 struct psmac_irqwatch {

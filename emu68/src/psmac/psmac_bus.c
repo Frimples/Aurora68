@@ -945,6 +945,18 @@ void psmac_service_core(void)
                             }
                         }
                     }
+                    {   uint32_t lost, rec; psmac_frame_stats(&lost, &rec);
+                        extern uint32_t psmac_bad_entry_count(void); uint32_t be = psmac_bad_entry_count();
+                        if (lost || be)
+                            kprintf("[PSMAC]   blocks' call frames missing after a C helper: %u (%u recovered); units with a wrong entry: %u\n",
+                                    lost, rec, be);
+                    }
+                    if (psmac_spwatch.first_kind)
+                        kprintf("[PSMAC]   core 0's stack moved: %u times after a block, %u in the abort paths; the first (kind %u): "
+                                "sp %llx against the loop's %llx, ARM %llx, x30 %llx, 68k PC %08x\n", psmac_spwatch.loop_bad,
+                                psmac_spwatch.abort_bad, psmac_spwatch.first_kind, (unsigned long long)psmac_spwatch.first_sp,
+                                (unsigned long long)psmac_spwatch.first_loop_sp, (unsigned long long)psmac_spwatch.first_elr,
+                                (unsigned long long)psmac_spwatch.first_x30, psmac_spwatch.first_pc);
                     { extern void psmac_mmu_full_stats(void); psmac_mmu_full_stats(); }
                     jit_steady = miss - miss_last < 50 && insn - insn_last > 50000000u;   /* running, not loading */
                     insn_last = insn; miss_last = miss;
@@ -2454,6 +2466,22 @@ void psmac_log_attach(uint8_t *win)
 }
 /* psmac_card.c (aurora68.log): the ring's bytes, oldest first, at most max; returns how many */
 struct psmac_core0 psmac_core0;
+struct psmac_spwatch psmac_spwatch;
+/* core 0: the stack pointer differs from the JIT loop's (psmac.h); the first case kept, every one counted, the first
+   eight said at once (core 0, in the JIT loop or the abort handler: kprintf only) */
+void psmac_sp_mismatch(int kind, uint64_t sp, uint64_t elr, uint64_t x30, uint32_t pc)
+{
+    uint32_t n = kind == 1 ? ++psmac_spwatch.loop_bad : ++psmac_spwatch.abort_bad;
+    if (!psmac_spwatch.first_kind) {
+        psmac_spwatch.first_sp = sp; psmac_spwatch.first_loop_sp = psmac_spwatch.loop_sp; psmac_spwatch.first_elr = elr;
+        psmac_spwatch.first_x30 = x30; psmac_spwatch.first_pc = pc; psmac_spwatch.first_kind = (uint32_t)kind;
+    }
+    if (n <= 8)
+        kprintf("[PSMAC] core 0's stack pointer %llx is not the JIT loop's %llx (%s, #%u): ARM %llx, x30 %llx, 68k PC %08x\n",
+                (unsigned long long)sp, (unsigned long long)psmac_spwatch.loop_sp,
+                kind == 1 ? "after a block" : kind == 2 ? "a bus error's return into the loop" : "a unit validated again",
+                n, (unsigned long long)elr, (unsigned long long)x30, pc);
+}
 static uint32_t fatal_n;
 static void fatal_putc(void *d, char c)
 {

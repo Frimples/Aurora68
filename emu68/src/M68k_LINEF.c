@@ -5003,6 +5003,8 @@ static void psmac_emit_mmu_call(struct TranslatorContext *ctx, uint8_t an, int16
 
 #ifdef PSMAC
 #include "psmac_fpu.h"
+void psmac_emit_frame_mark(struct TranslatorContext *ctx);    /* psmac/psmac_mmufault.c */
+void psmac_emit_frame_check(struct TranslatorContext *ctx);
 /* The exact FPU (mac.fpu=exact, docs/17-exact-fpu.md): the instruction becomes a call to psmac_fpu_exec,
    which decodes it from the 68k's memory and does it in extended precision with SoftFloat
    (psmac/psmac_fpu.c). Every AArch64 register is saved on the stack around the call as
@@ -5034,15 +5036,19 @@ static uint32_t EMIT_FPU_exact(struct TranslatorContext *ctx)
         EMIT(ctx, stp64(31, i, i + 1, i * 8));
     EMIT(ctx,
         str64_offset(31, 30, 240),
-        mov_reg(1, sr),
+        mov_reg(1, sr)
+    );
+    psmac_emit_frame_mark(ctx);                   /* uses x2, after sr is in x1; checked after the call (psmac_mmufault.c) */
+    EMIT(ctx,
         add64_immed(0, 31, 0),                    /* x0 = sp: the saved registers */
         mov64_immed_u16(2, u.u16[3], 0),
         movk64_immed_u16(2, u.u16[2], 1),
         movk64_immed_u16(2, u.u16[1], 2),
         movk64_immed_u16(2, u.u16[0], 3),
-        blr(2),
-        str64_offset(31, 0, ret * 8)              /* the result lands in ret when the registers come back */
+        blr(2)
     );
+    psmac_emit_frame_check(ctx);
+    EMIT(ctx, str64_offset(31, 0, ret * 8));      /* the result lands in ret when the registers come back */
     for (int i = 2; i < 30; i += 2)
         EMIT(ctx, ldp64(31, i, i + 1, i * 8));
     EMIT(ctx,
@@ -5146,8 +5152,9 @@ static uint32_t EMIT_PMMU_full(struct TranslatorContext *ctx, uint16_t opcode, u
         EMIT(ctx, mov_reg(0, ea));
     else
         EMIT(ctx, mov_immed_u16(0, 0, 0));
+    EMIT(ctx, mov_reg(3, sr));
+    psmac_emit_frame_mark(ctx);                   /* uses x2, after the address and sr are in x0 and x3 */
     EMIT(ctx,
-        mov_reg(3, sr),
         mov_immed_u16(1, opcode2, 0),
         movk_immed_u16(1, opcode, 1),
         add64_immed(2, 31, 0),
@@ -5157,9 +5164,10 @@ static uint32_t EMIT_PMMU_full(struct TranslatorContext *ctx, uint16_t opcode, u
         movk64_immed_u16(5, u.u16[2], 1),
         movk64_immed_u16(5, u.u16[1], 2),
         movk64_immed_u16(5, u.u16[0], 3),
-        blr(5),
-        str64_offset(31, 0, ret * 8)
+        blr(5)
     );
+    psmac_emit_frame_check(ctx);
+    EMIT(ctx, str64_offset(31, 0, ret * 8));
     for (int i = 2; i < 30; i += 2)
         EMIT(ctx, ldp64(31, i, i + 1, i * 8));
     EMIT(ctx,
