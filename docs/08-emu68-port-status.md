@@ -7801,3 +7801,62 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      under Mac OS), a USB keyboard and mouse through this path, and A/UX's Finder driven end to end in the emulator.
      The counters line names what only the real SE can produce: commands the transceiver pre-empted, events lost to
      a new command or never taken, events put off for the real transceiver.
+
+153. **The floppy's writes on the PiStorm: the IIci ROM's write loop, the wire's latency, and what the heartbeat now
+   says while the IWM writes (29 November 2026).** A note from the PiStorm community, passed on by the owner, put the
+   budget plainly: an 800K drive's bit cell is 2 us, a GCR byte 16 us, the IWM holds one byte besides its shift
+   register, and its write loop (the SE ROM's at $4369C0) polls bit 7 of the handshake register and writes the next
+   byte when it is set, never looking at bit 6, which is the chip's own report of an underrun. So the work of one
+   byte on the PiStorm, polls included, must stay under about 15 us, or a sector is written wrong and nothing on the
+   Mac notices; an overrun (a byte written while the buffer is full) can only come from a skipped poll or a status
+   that the forwarding made stale.
+   - *The IIci ROM's write loop,* which is what runs here, is the same loop: $40870274 to $40870346, sync byte $AA
+     to $400(a0), a0 the IWM's base plus $1A00 (Q6 high: with Q7 high, the data register in write mode), polls of
+     (a3), a3 the base plus $1800 (Q6 low: with Q7 high, the handshake register), `bpl` on bit 7, eight data
+     writes to a turn. Among them one SCC write and one SCC read (a6 and a5, SCCWr and SCCRd plus 2: the driver
+     looks after the serial port while it writes), and now and then a read of the IWM's base; the interrupt mask is
+     at 7 for the sector. Between sectors a delay of 17 read-modify-writes of VIA1's $1E00 ($4086FDDC). So a byte
+     costs at least two bus cycles (one poll, one write) and a turn of eight 18; the closest two data writes come
+     with three cycles between them (an SCC write and a poll).
+   - *The wire's latency.* Each of those is an access the JIT's core 0 cannot make itself: a data abort, the
+     board layer (`iwm_access`), the request handed to the service core's slot, the cycle on the GPIO (about one
+     microsecond on a PiStorm), the reply; core 0 waits for every one, writes included, so a write can never
+     overtake the poll before it and no handshake can be stale. The long steps the heartbeat's "service loop" line
+     lists (network up to a millisecond, the card's writeback, the display, USB) are core 3's, not the wire's: they
+     delay no bus cycle. What the wire's service core does besides the Mac's requests: the interrupt poll (one
+     cycle every 50 us), the SE speaker's halves (185 byte writes, with the Mac's request served between any two),
+     the screen's rows and ADB (both put off while the floppy is in use, item 146), the serial log (16 characters
+     a turn), and the heartbeat, which waited while the floppy was in use, but by one period at most: in a copy
+     longer than ten seconds it ran in the middle of the IWM's work and held the wire for its whole report. That was
+     the one hazard of more than a microsecond or two. The read guard (`mac.iwmgap`, item 146) holds an access only
+     after a read of the data register (Q6 and Q7 low) that returned a byte: the write loop's polls read the
+     handshake register (Q7 high) and are never held.
+   - *The change.* The heartbeat now never starts while the IWM is writing (a data write in write mode within the
+     last 2 ms; a write lasts a sector, or a track when formatting, so it is put off by milliseconds), and the
+     interrupt poll is skipped then (every request of the Mac's brings the level back anyway, and the mask is at 7).
+     Core 0 counts the write mode (`psmac_board_se.c`, `iwm_w_*`; Q7, Q6 and the motor line as the accesses set
+     them): bytes; runs of writes (a gap over 500 us starts a new one: a sector, or a track's worth); polls of the
+     handshake register, those that found the buffer full, and those that showed the underrun bit (bit 6 clear) in a
+     run; bytes written after waiting for the chip (the driver was ahead: slack); data writes with no poll since the
+     last one, and after a poll that said full (both should stay 0: the forwarding's own proof); the work of each
+     byte (the time since the last data write less the time spent polling a full buffer) in steps (under 8 us,
+     8-12, 12-14.8, 14.8-20, 20-32, over 32), the longest, its gap, and the longest wait for the service core
+     inside it with what that core was doing. The heartbeat prints them as `[PSMAC:IWM]   writing: ...` after the
+     IWM's line when bytes were written. The stalls line (item 146) counts a request in the middle of a sector being
+     written as it does one in a sector being read.
+   - *Tested.* The counters on the host (`tools/iwm_write_test.sh`, run by `make -C mac check`: the block cut from
+     the kernel's source and driven by a model of the chip, a byte out every 16 us, one held, the underrun bit
+     cleared when the shifter finishes with the buffer empty; 15 checks): a driver with 4 us of work a byte waits
+     for the chip before nearly every byte, no late byte, no underrun, no run marked bad; a hold-up of 40 us every
+     100 bytes gives late bytes, the underrun bit in the polls after them, one bad run, and the hold-up as the
+     longest work; an unpolled write and a write after a poll that said full are each counted; the wait behind the
+     service core inside the longest byte is reported with its errand. The MAME SE (`macse_ps`, System 7.1 from the
+     card's image, Aurora68 IO Test in Startup Items, an 800K HFS floppy named Floppy in MAME's drive,
+     `mame/floppy.lua` with a time divisor of 128): the Finder at 217 s; the floppy read as in item 93's runs, its
+     bytes partly lost to QEMU's scheduling (54 of the driver's reads failed, -72, the last error), so the disk did
+     not mount and the IO Test never wrote: MAME's tap counted 0 bytes written. The write path is therefore shown on
+     the host only. `make -C mac check` passes (adb_test 86, etalk_test 44,539, the new 15).
+   - *Only the SE can show:* whether the work of a byte stays under 15 us on the GPIO (the testbed's bridged cycle
+     is 30 to 1,100 us, so its figures say nothing about the Pi's), whether the chip ever reports an underrun, and
+     whether a file written to a floppy reads back whole. The owner's test: Initialize a floppy, copy a few hundred
+     KB to it, eject, copy it back, compare, and send the `[PSMAC:IWM]   writing:` lines.

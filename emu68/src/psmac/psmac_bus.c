@@ -729,11 +729,23 @@ static uint8_t errand_at(uint64_t t)              /* the errand running at t */
     return n ? errand_ring[(errand_n - n) & 15].e : PSMAC_ERR_LOOP;
 }
 static struct { uint32_t served, stalls[PSMAC_ERR_N], sector[PSMAC_ERR_N], longest_ns; uint8_t longest_e; } iwm_st, iwm_st_last;
-int psmac_se_iwm_stream(uint64_t t), psmac_se_floppy_busy(void);   /* psmac_board_se.c */
+int psmac_se_iwm_stream(uint64_t t), psmac_se_floppy_busy(void), psmac_se_iwm_writing(void);   /* psmac_board_se.c */
+// every IWM request's wait for the service core and the errand then, for core 0's write figures (psmac_board_se.c)
+volatile uint32_t psmac_iwm_req_wait_ns;
+volatile uint8_t psmac_iwm_req_errand;
+const char *psmac_errand_name(int e)
+{
+    return e >= 0 && e < PSMAC_ERR_N ? errand_name[e] : "?";
+}
 static void iwm_stall_note(void)
 {
     uint64_t now = cnt_now(), w = now - slot.posted_at;
     iwm_st.served++;
+    {
+        uint64_t ns = w * 1000000000ull / cnt_frq();
+        psmac_iwm_req_wait_ns = ns > 0xffffffffull ? 0xffffffffu : (uint32_t)ns;
+        psmac_iwm_req_errand = errand_at(slot.posted_at);
+    }
     if (w * 100000u < cnt_frq()) return;          /* under 10 us */
     uint32_t ns = (uint32_t)(w * 1000000000ull / cnt_frq() > 0xffffffffull ? 0xffffffffu : w * 1000000000ull / cnt_frq());
     uint8_t e = errand_at(slot.posted_at);
@@ -875,7 +887,9 @@ void psmac_service_core(void)
         con_drain();                              /* the serial log (con_putc), first: the bus's turns below may continue */
         /* the heartbeat waits while the floppy is in use (an IWM access within 5 ms), by one period at most:
            its reports hold the wire for tens of microseconds without the Mac's requests (docs/08 item 146) */
-        if (cnt_now() > next_hb && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
+        /* and never while the IWM is writing (a data write within 2 ms): a byte missed there is a sector written
+           wrong, which the driver does not see; a write lasts a sector, or a track when formatting (docs/08 item 153) */
+        if (cnt_now() > next_hb && !psmac_se_iwm_writing() && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
             psmac_errand(PSMAC_ERR_HEARTBEAT);
             svc_phase = 3;
             kprintf("[PSMAC] heartbeat: %u bus xfers (+%u, %u berr), last %08x, ipl %d%s | via %u scc %u scsi %u asc %u swim %u rbv %u fb %u other %u | PC %08x SR %04x\n", xfer_count, xfer_count - hb_last, bus_errors, last_addr, last_ipl, transport_none ? " (solo)" : transport_dead ? " TRANSPORT DEAD" : "",
@@ -1083,7 +1097,9 @@ void psmac_service_core(void)
             if (psmac_board_se) psmac_se_sound();
             continue;
         }
-        if (!transport_dead && !transport_none && cnt_now() > next_poll) {
+        /* no interrupt poll while the IWM is writing: every request of the Mac's brings the level back anyway,
+           and the driver writes with its mask at 7 (docs/08 item 153) */
+        if (!transport_dead && !transport_none && cnt_now() > next_poll && !psmac_se_iwm_writing()) {
             psmac_errand(PSMAC_ERR_POLL);
             bridge_xfer(PSMAC_OP_POLL, 0, 0, 0, 0, NULL);
             next_poll = cnt_now() + period;

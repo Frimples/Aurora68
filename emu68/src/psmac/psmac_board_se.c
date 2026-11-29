@@ -829,10 +829,123 @@ static volatile int iwm_win_reset = 1;           /* the heartbeat asks core 0 to
 static uint8_t iwm_mode_mac = 0xff, iwm_mode_wire;   /* the mode the Mac wrote (low five bits), and what went to the chip */
 static uint32_t iwm_mode_writes;
 static int iwm_mode_keep;                         /* mac.iwmmode=keep */
+// The IWM in write mode (29 November 2026, docs/08 item 153). The IIci ROM's write loop ($40870274-$40870346)
+// polls the handshake register (Q6 low, Q7 high: $1800 from the IWM's base) until bit 7, the write buffer empty,
+// is set, then writes the next GCR byte to the data register (Q6 and Q7 high: $1A00), eight bytes to a turn with an
+// SCC poll among them; one byte goes out every 16 us and the chip holds one more, so the work of one byte (from
+// the write before to this one, less the time spent polling a buffer that was still full) must stay under some
+// 15 us or the chip runs dry: an underrun, which the chip shows by clearing bit 6 of the handshake register and the
+// driver never looks at. Counted on core 0 while the motor is on: bytes, the gaps between two data writes and the
+// work in them, polls that found the buffer full, polls that showed the underrun bit, data writes with no poll
+// since the last one (unpolled) or after a poll that said full (handshake ignored), and runs of writes (sectors:
+// a gap over 500 us starts a new one) with a late byte or an underrun. The heartbeat prints them ([PSMAC:IWM]).
+#define IWM_W_HIST 6
+static const uint32_t iwm_w_edge_ns[IWM_W_HIST - 1] = { 8000, 12000, 14800, 20000, 32000 };
+static struct {
+    uint32_t bytes, polls, full, underrun, unpolled, ignored, slack, runs, runs_bad, late, hist[IWM_W_HIST];
+} iwm_w;                                         // for ever (core 0)
+static uint32_t iwm_w_gap_max, iwm_w_work_max, iwm_w_wait_max, iwm_w_wait_errand;   // this heartbeat's (core 0)
+static uint64_t iwm_w_last, iwm_w_full_t;        // the last data write; the start of polling a full buffer (0: none)
+static int iwm_w_poll;                           // since the last data write: 0 no poll, 1 a poll said empty, 2 full
+static int iwm_w_run_bad, iwm_w_run_open;
+static uint32_t iwm_w_gap_wait, iwm_w_gap_errand;   // the longest wait for the service core in the current gap
+static volatile uint64_t iwm_wr_t;               // core 0 writes, the service core reads: the last data write
+static uint32_t ticks_ns(uint64_t t);
+extern volatile uint32_t psmac_iwm_req_wait_ns;  // psmac_bus.c: the last IWM request's wait for the service core
+extern volatile uint8_t psmac_iwm_req_errand;    // and what the service core was doing when it was posted
+const char *psmac_errand_name(int e);
+// the service core: the IWM is writing (a data write in write mode within 2 ms)
+int psmac_se_iwm_writing(void)
+{
+    uint64_t t = iwm_wr_t, now = asc_now();
+    return t && (now < t || now - t < asc_hz() / 500);
+}
+static void iwm_w_note_wait(void)
+{
+    uint32_t w = psmac_iwm_req_wait_ns;
+    if (w > iwm_w_gap_wait) {
+        iwm_w_gap_wait = w;
+        iwm_w_gap_errand = psmac_iwm_req_errand;
+    }
+}
+static void iwm_w_close_run(void)
+{
+    if (iwm_w_run_open) {
+        iwm_w.runs++;
+        if (iwm_w_run_bad) {
+            iwm_w.runs_bad++;
+        }
+    }
+    iwm_w_run_open = 0;
+    iwm_w_run_bad = 0;
+}
+// a poll of the handshake register in write mode, answered r at t1
+static void iwm_w_poll_done(uint32_t r, uint64_t t0)
+{
+    iwm_w.polls++;
+    iwm_w_note_wait();
+    if (!(r & 0x40) && iwm_w_run_open) {
+        iwm_w.underrun++;
+        iwm_w_run_bad = 1;
+    }
+    if (r & 0x80) {
+        iwm_w_poll = iwm_w_poll == 2 ? 3 : 1;    // 3: empty after polling a full buffer
+    } else {
+        iwm_w.full++;
+        if (!iwm_w_full_t) {
+            iwm_w_full_t = t0;
+        }
+        iwm_w_poll = 2;
+    }
+}
+// a data write in write mode at t
+static void iwm_w_data(uint64_t t)
+{
+    iwm_w.bytes++;
+    iwm_w_note_wait();
+    if (iwm_w_poll == 0) {
+        iwm_w.unpolled++;
+    } else if (iwm_w_poll == 2) {
+        iwm_w.ignored++;
+    } else if (iwm_w_poll == 3) {
+        iwm_w.slack++;                           // the driver had to wait for the chip: it is ahead
+    }
+    uint64_t g = iwm_w_last ? t - iwm_w_last : ~0ull;
+    if (g > asc_hz() / 2000) {                   // over 500 us: a new run (a sector, or a track's worth)
+        iwm_w_close_run();
+        iwm_w_run_open = 1;
+    } else {
+        uint32_t gap_ns = ticks_ns(g);
+        uint32_t wait_ns = iwm_w_full_t && iwm_w_full_t < t ? ticks_ns(t - iwm_w_full_t) : 0;
+        uint32_t work_ns = gap_ns > wait_ns ? gap_ns - wait_ns : 0;
+        int k = 0;
+        while (k < IWM_W_HIST - 1 && work_ns >= iwm_w_edge_ns[k]) {
+            k++;
+        }
+        iwm_w.hist[k]++;
+        if (work_ns >= 14800) {
+            iwm_w.late++;
+            iwm_w_run_bad = 1;
+        }
+        if (gap_ns > iwm_w_gap_max) {
+            iwm_w_gap_max = gap_ns;
+        }
+        if (work_ns > iwm_w_work_max) {
+            iwm_w_work_max = work_ns;
+            iwm_w_wait_max = iwm_w_gap_wait;
+            iwm_w_wait_errand = iwm_w_gap_errand;
+        }
+    }
+    iwm_w_last = t;
+    iwm_wr_t = t;
+    iwm_w_full_t = 0;
+    iwm_w_poll = 0;
+    iwm_w_gap_wait = 0;
+}
 static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, int write, uint32_t data, int posted)
 {
     if (!iwm_100us) { iwm_100us = asc_hz() / 10000; iwm_gap_ticks = (uint64_t)iwm_gap_ns * asc_hz() / 1000000000u; }
-    if (iwm_win_reset) { iwm_win_reset = 0; iwm_wait_max = iwm_rt_max = 0; iwm_sp_min = iwm_spn_min = iwm_rt_min = 0xffffffffu; }
+    if (iwm_win_reset) { iwm_win_reset = 0; iwm_wait_max = iwm_rt_max = 0; iwm_sp_min = iwm_spn_min = iwm_rt_min = 0xffffffffu; iwm_w_gap_max = iwm_w_work_max = iwm_w_wait_max = 0; }
     uint64_t t0 = asc_now();
     if (iwm_hold > t0) {                         /* the guard: the last read found a nibble too recently */
         uint64_t w0 = t0;
@@ -853,10 +966,21 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
                     "so $%02x goes to the chip and the status register gives the ROM its own back (mac.iwmmode=keep to leave it)\n", iwm_mode_mac, iwm_mode_wire);
         data = m;
     }
-    if (write) { trace("IWM", 1, addr, se, size, data & 0xff); psmac_wire_write(se, 1, data & 0xff, posted); iwm_last_t = asc_now(); return 0; }
+    if (write) {
+        trace("IWM", 1, addr, se, size, data & 0xff);
+        psmac_wire_write(se, 1, data & 0xff, posted);
+        iwm_last_t = asc_now();
+        if ((iwm_lines & 0xd0) == 0xd0) {        // Q6, Q7 and the motor: a byte for the data register
+            iwm_w_data(t0);
+        }
+        return 0;
+    }
     uint32_t r = psmac_wire_read(se, 1) & 0xff;
     uint64_t t1 = asc_now();
     iwm_last_t = t1;
+    if ((iwm_lines & 0xd0) == 0x90) {            // Q7 and the motor, Q6 low: the handshake register
+        iwm_w_poll_done(r, t0);
+    }
     if (iwm_mode_mac != 0xff && (iwm_lines & 0xc0) == 0x40 && (r & 0x1f) == iwm_mode_wire) r = (r & 0xe0) | iwm_mode_mac;   /* the status register: the ROM's mode */
     trace("IWM", 0, addr, se, size, r);
     if (IWM_DATA(iwm_lines)) {
@@ -883,8 +1007,10 @@ int psmac_se_floppy_busy(void)
 /* the service core: was a nibble read within 100 us before t (the driver in the middle of a sector)? */
 int psmac_se_iwm_stream(uint64_t t)
 {
-    uint64_t n = iwm_nib_t;
-    if (!n || !iwm_100us) return 0;
+    uint64_t n = iwm_nib_t, w = iwm_wr_t;
+    if (!iwm_100us) return 0;
+    if (w && (t < w || t - w < iwm_100us)) return 1;   /* a data write within 100 us: in the middle of a sector being written */
+    if (!n) return 0;
     return t < n || t - n < iwm_100us;
 }
 static uint32_t ticks_ns(uint64_t t) { uint64_t ns = t * 1000000000u / asc_hz(); return ns > 0xffffffffu ? 0xffffffffu : (uint32_t)ns; }
@@ -2018,6 +2144,7 @@ static void iwm_report(void)
     uint32_t sp_n = iwm_c.sp_n - last.sp_n, spn_n = iwm_c.spn_n - last.spn_n;
     uint64_t sp_t = iwm_c.sp_t - last.sp_t, spn_t = iwm_c.spn_t - last.spn_t, rt_t = iwm_c.rt_t - last.rt_t, wait_t = iwm_c.wait_t - last.wait_t;
     uint32_t sp_min = iwm_sp_min, spn_min = iwm_spn_min, rt_min = iwm_rt_min, rt_max = iwm_rt_max, wait_max = iwm_wait_max;
+    uint32_t w_gap_max = iwm_w_gap_max, w_work_max = iwm_w_work_max, w_wait_max = iwm_w_wait_max, w_errand = iwm_w_wait_errand;
     __builtin_memcpy(&last, &iwm_c, sizeof last);
     iwm_win_reset = 1;
     kprintf("[PSMAC:IWM] %u IWM accesses in 5 s (motor %s), %u data-register reads, %u of them a nibble | data reads under 100 us apart: %u, min %u avg %u ns; "
@@ -2027,6 +2154,26 @@ static void iwm_report(void)
             spn_n, spn_n ? ticks_ns(spn_min) : 0, spn_n ? ticks_ns(spn_t / spn_n) : 0,
             reads ? ticks_ns(rt_min) : 0, reads ? ticks_ns(rt_t / reads) : 0, reads ? ticks_ns(rt_max) : 0,
             iwm_gap_ns, waits, ticks_ns(wait_t) / 1000, waits ? ticks_ns(wait_max) : 0);
+    {   // the IWM in write mode (iwm_w_data, above)
+        static struct { uint32_t bytes, polls, full, underrun, unpolled, ignored, slack, runs, runs_bad, late, hist[IWM_W_HIST]; } wl;
+        uint32_t bytes = iwm_w.bytes - wl.bytes;
+        if (bytes) {
+            uint32_t h[IWM_W_HIST];
+            for (int k = 0; k < IWM_W_HIST; k++) {
+                h[k] = iwm_w.hist[k] - wl.hist[k];
+            }
+            kprintf("[PSMAC:IWM]   writing: %u bytes in %u runs (%u with a late byte or an underrun), %u polls of the handshake "
+                    "register (%u found the buffer full, %u showed an underrun), %u bytes after waiting for the chip, %u unpolled, "
+                    "%u after a poll that said full | the work of a byte: under 8 us %u, 8-12 %u, 12-14.8 %u, 14.8-20 %u, 20-32 %u, "
+                    "over 32 %u; the longest %u.%u us (gap %u.%u us), its longest wait for the service core %u.%u us behind %s\n",
+                    bytes, iwm_w.runs - wl.runs, iwm_w.runs_bad - wl.runs_bad, iwm_w.polls - wl.polls, iwm_w.full - wl.full,
+                    iwm_w.underrun - wl.underrun, iwm_w.slack - wl.slack, iwm_w.unpolled - wl.unpolled,
+                    iwm_w.ignored - wl.ignored, h[0], h[1], h[2], h[3], h[4], h[5],
+                    w_work_max / 1000, w_work_max % 1000 / 100, w_gap_max / 1000, w_gap_max % 1000 / 100,
+                    w_wait_max / 1000, w_wait_max % 1000 / 100, psmac_errand_name((int)w_errand));
+        }
+        __builtin_memcpy(&wl, &iwm_w, sizeof wl);
+    }
     /* the driver's own count of failed reads and writes (SonyVars+250, raised at $4086D36C before each retry)
        and its last error (DskErr, $142: the IIci driver writes it only when a call fails) */
     int ok1 = 0, ok2 = 0, ok3 = 0; uint32_t sv = psmac_mac_rd32(0x134, &ok1);
