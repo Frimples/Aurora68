@@ -138,6 +138,23 @@ at ID -16455 and the Finder's hasCustomIcon flag), which System 7 shows and Syst
 stays TeachText's ('ttxt'), so that a double-click still opens it for editing; Aurora68 Log's and Aurora68 Slots'
 saved reports are TeachText documents as before.
 
+### Lagoon on the programs disk (29 November 2026)
+
+Lagoon (github.com/farsonic/Lagoon, the Mac port on its branch `mac-port`, its `docs/mac.md`) puts the shares
+of Windows PCs, Macs, Samba and NAS boxes (SMB 2/3), Netatalk (AFP) and Unix machines (NFS v3) on the
+desktop as AppleShare volumes. Testers had to find and install it themselves, so the release puts it on
+`Aurora68-Apps.img` (and in the zip's `Mac/Aurora68/Lagoon/`) when it has been built beside this repository:
+`tools/mkrelease.sh` takes `LAGOON` (default `../lagoon/build/mac`, `make -f Makefile.mac` in the Lagoon
+repository) and passes it to `aurora68-layout.py stage|disk --lagoon DIR`; without a build the folder is
+left out and the release says so. The folder holds Lagoon, Lagoon EtherTalk (to be dropped on the System
+Folder) and "Lagoon Read Me": the steps (Riptide first, Lagoon EtherTalk chosen in the Network control
+panel, AppleTalk active, then Put on Desktop), what error -5016 means, and the licence.
+
+Licences: Lagoon is GPL-2.0-only, Aurora68's Mac programs MPL-2.0. They are separate programs side by side
+on one disk (an aggregate, GPL-2.0 section 2), nothing of one linked into the other, so each keeps its
+licence; the Read Me names Lagoon's licence and where its source is, and the release's zip already
+carries the GPL-2.0 text (`LICENSES/`). Lagoon needs Riptide, which the release does not carry yet.
+
 ## Tools
 - `tools/mac/rsrc.py`: resource fork writer (type list, reference lists, name list; 28-byte map header) and MacBinary II writer. `hcopy -m` understands MacBinary, so files land on HFS images with their resource forks.
 - `tools/mac/mkinit.py`: DRVR + INIT code image → extension file. `tools/mac/mkapp.py`: flat code image → application (CODE 0 jump table, CODE 1, SIZE). `tools/mac/hfsput.py`: copy into a folder of an image (hfsutils). `tools/mac/bootblock.py`: show or set the boot blocks' startup names; `--startup "Aurora68 Network"` makes System 6 launch the application at boot (bbHelloName, what "Set Startup..." writes) with the Finder as the shell it returns to.
