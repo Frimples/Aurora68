@@ -132,7 +132,8 @@ The files
    'ip addr' shows. Host name: $AURORA68_HOSTNAME.
 
 What is in it: sysvinit (not systemd), openssh-server, ifupdown with udhcpc (busybox's DHCP client), ping,
-ca-certificates, nano, iproute2. Linux $KERNEL_LABEL.
+mtr-tiny, chrony (sets the clock from the network), ca-certificates, nano, iproute2, and a small 'systemctl'
+that passes start/stop/restart/status/enable/disable to sysvinit's service and update-rc.d. Linux $KERNEL_LABEL.
 More with 'apt install' (slowly: a 68030 at work). The kernel has everything built in and uses no modules.
 To build again with other settings: tools/linux/build-debian-image.sh again (the cache keeps the downloads).
 EOF

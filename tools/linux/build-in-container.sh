@@ -11,8 +11,9 @@
 #    mac_defconfig with every module switched off, aurora68.config over it, built for m68k -> vmlinux
 # 2. qemu-m68k registered with binfmt_misc (fix-binary flag, so the chroot needs no qemu of its own)
 # 3. debootstrap --arch=m68k from Debian Ports, unstable: a small sysvinit system with openssh-server, ifupdown and
-#    udhcpc (busybox's DHCP client, which ifupdown's "inet dhcp" runs) and ping (systemd-standalone-sysusers instead
-#    of systemd for the "systemd | systemd-sysusers" of openssh-server and ifupdown)
+#    udhcpc (busybox's DHCP client, which ifupdown's "inet dhcp" runs), ping, mtr-tiny and chrony (the clock from
+#    the network; systemd-standalone-sysusers instead of systemd for the "systemd | systemd-sysusers" of
+#    openssh-server, ifupdown and chrony)
 # 4. the system configured (configure-rootfs.sh): host name, fstab, getty on tty1 and on the serial console, eth0
 #    by DHCP, apt's source, the root password (hashed here, never written in clear or logged)
 # 5. debian.img: a sparse file of IMAGE_SIZE with ext4 on the whole disk, filled with mkfs.ext4 -d (no loop device)
@@ -38,7 +39,7 @@ WORK=${AURORA68_WORK:-/work}
 JOBS=${JOBS:-$(nproc)}
 KEYRING=/usr/share/keyrings/debian-ports-archive-keyring.gpg
 ROOTFS=$WORK/rootfs
-PACKAGES=sysvinit-core,systemd-standalone-sysusers,debian-ports-archive-keyring,ca-certificates,openssh-server,ifupdown,udhcpc,busybox,iputils-ping,iproute2,netbase,procps,nano,less
+PACKAGES=sysvinit-core,systemd-standalone-sysusers,debian-ports-archive-keyring,ca-certificates,openssh-server,ifupdown,udhcpc,busybox,iputils-ping,iproute2,netbase,procps,nano,less,mtr-tiny,chrony
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }

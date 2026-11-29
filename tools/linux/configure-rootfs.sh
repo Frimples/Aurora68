@@ -82,5 +82,47 @@ else
 PermitRootLogin yes
 EOF
 fi
+# systemctl for hands used to systemd: this system runs sysvinit, so a small script passes the common commands to
+# service and update-rc.d (Debian's "systemctl" package is a Python program that runs services apart from init)
+mkdir -p "$R/usr/local/sbin"
+cat > "$R/usr/local/sbin/systemctl" <<'EOF'
+#!/bin/sh
+# Aurora68: systemctl on sysvinit. systemctl [--now] start|stop|restart|reload|status|enable|disable|is-active|
+# is-enabled UNIT..., list-units, daemon-reload, reboot, poweroff, halt
+now=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --now) now=1; shift ;;
+        --no-pager|--quiet|-q|--full|-l|--no-block) shift ;;
+        -*) echo "systemctl (Aurora68, sysvinit): option $1 not known, ignored" >&2; shift ;;
+        *) break ;;
+    esac
+done
+cmd=${1:-list-units}; [ $# -gt 0 ] && shift
+unit() { u=${1%.service}; [ -x "/etc/init.d/$u" ] || { echo "systemctl: no service $u (/etc/init.d/$u)" >&2; return 1; }; }
+rc=0
+case "$cmd" in
+    start|stop|restart|reload|status|force-reload|try-restart)
+        [ "$cmd" = try-restart ] && cmd=restart
+        for x in "$@"; do unit "$x" && { service "$u" "$cmd" || rc=$?; } || rc=$?; done ;;
+    enable|disable)
+        for x in "$@"; do
+            unit "$x" || { rc=1; continue; }
+            update-rc.d "$u" defaults >/dev/null 2>&1; update-rc.d "$u" "$cmd" || rc=$?
+            if [ -n "$now" ]; then if [ "$cmd" = enable ]; then service "$u" start || rc=$?; else service "$u" stop || rc=$?; fi; fi
+        done ;;
+    is-active)
+        for x in "$@"; do unit "$x" && service "$u" status >/dev/null 2>&1 && echo active || { echo inactive; rc=3; }; done ;;
+    is-enabled)
+        for x in "$@"; do unit "$x" && ls /etc/rc[2345].d/S??"$u" >/dev/null 2>&1 && echo enabled || { echo disabled; rc=1; }; done ;;
+    list-units|list-unit-files) service --status-all ;;
+    daemon-reload) ;;
+    reboot|poweroff|halt) exec "/sbin/$cmd" ;;
+    *) echo "systemctl (Aurora68, sysvinit): '$cmd' not known; use service NAME start|stop|status, update-rc.d" >&2; rc=1 ;;
+esac
+exit $rc
+EOF
+chmod 755 "$R/usr/local/sbin/systemctl"
+
 echo "Aurora68 Debian m68k, configured $(date -u +%Y-%m-%d)" > "$R/etc/aurora68-release"
 echo "configure-rootfs: $HOST, root on UUID=$UUID, getty on tty1 and ttyS0, eth0 by DHCP"
