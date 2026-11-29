@@ -35,7 +35,9 @@ applications"). Paths are the Mac's: "Mac HD:Folder:File", and ":Folder:File" on
                                                  a file to the computer: its data fork, or with --macbinary both
                                                  forks, type, creator and dates as MacBinary II (LOCAL.bin)
   aurora68.py push LOCAL PATH [--force] [--mkdir] [--type TEXT --creator ttxt] [--raw] [--text]
-                                                 a file to the Mac: MacBinary input keeps its forks, type and creator;
+                                                 a file to the Mac: MacBinary input keeps its forks, type and creator,
+                                                 and so does BinHex (.hqx: decoded here) and, on macOS, a file with a
+                                                 resource fork or Finder info (as unar unpacks a .sit);
                                                  anything else is the data fork, typed by its extension (.txt TEXT/ttxt,
                                                  .mp3 MPG3/PIPY ...); PATH ending in ':' is a folder; never overwrites
                                                  without --force, makes missing folders only with --mkdir;
@@ -442,6 +444,127 @@ def macbinary_info(head, size):
         return None
     return {'name': head[2:2 + head[1]].decode('mac_roman'), 'type': head[65:69].decode('mac_roman'),
             'creator': head[69:73].decode('mac_roman'), 'data': dlen, 'rsrc': rlen}
+
+
+HQX_CHARS = '!"#$%&\'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr'
+HQX_MARK = b'(This file must be converted with BinHex'
+
+
+def crc16(b):
+    """CRC-16/XMODEM, binascii's when the module has it (much faster than crc_xmodem)"""
+    try:
+        import binascii
+        return binascii.crc_hqx(b, 0)
+    except (ImportError, AttributeError):
+        return crc_xmodem(b)
+
+
+def macbinary_make(name, ftype, creator, flags, data, rsrc):
+    """a MacBinary II file (bytes) from a name, type, creator, Finder flags and the two forks"""
+    nm = name.encode('mac_roman', 'replace')[:63]
+    now = int(time.time()) + 2082844800            # seconds since 1904, the Mac's epoch
+    h = bytearray(128)
+    h[1] = len(nm)
+    h[2:2 + len(nm)] = nm
+    h[65:69] = ftype[:4].ljust(4, b' ')
+    h[69:73] = creator[:4].ljust(4, b' ')
+    h[73] = (flags >> 8) & 0xFE                    # the Finder flags' high byte, "on the desktop" cleared
+    h[83:91] = struct.pack('>II', len(data), len(rsrc))
+    h[91:99] = struct.pack('>II', now, now)
+    h[101] = flags & 0xFF
+    h[122] = h[123] = 129
+    h[124:126] = struct.pack('>H', crc_xmodem(bytes(h[:124])))
+    pad = lambda b: b + bytes((-len(b)) % 128)
+    return bytes(h) + pad(data) + pad(rsrc)
+
+
+def binhex_decode(text):
+    """a BinHex 4.0 file (bytes, as found in .hqx files) as MacBinary II bytes and the file's name; the three
+    checksums are checked. BinHex: the text between the first ':' after the '(This file must be converted with
+    BinHex 4.0)' line and the next ':', six bits to a character, then runs of a byte packed with $90"""
+    at = text.find(HQX_MARK)
+    if at < 0:
+        raise RuntimeError('not a BinHex 4.0 file (no "(This file must be converted with BinHex" line)')
+    start = text.find(b':', text.find(b'\n', at) if text.find(b'\n', at) >= 0 else at)
+    end = text.find(b':', start + 1)
+    if start < 0 or end < 0:
+        raise RuntimeError('BinHex: the text between the two colons is incomplete')
+    look = {c: i for i, c in enumerate(HQX_CHARS.encode())}
+    bits, nbits, raw = 0, 0, bytearray()
+    for c in text[start + 1:end]:
+        if c in b' \t\r\n':
+            continue
+        if c not in look:
+            raise RuntimeError(f'BinHex: a character outside its alphabet ({chr(c)!r})')
+        bits = (bits << 6) | look[c]
+        nbits += 6
+        if nbits >= 8:
+            nbits -= 8
+            raw.append((bits >> nbits) & 0xFF)
+    out, i, prev = bytearray(), 0, None             # runs: $90 n repeats the byte before n-1 more times, $90 0 is $90
+    while i < len(raw):
+        b = raw[i]
+        if b == 0x90 and i + 1 < len(raw):
+            n = raw[i + 1]
+            i += 2
+            if n == 0:
+                out.append(0x90)
+                prev = 0x90
+            elif prev is not None:
+                out.extend(bytes([prev]) * (n - 1))
+            continue
+        out.append(b)
+        prev = b
+        i += 1
+    n = out[0]
+    hdr_end = 1 + n + 1 + 4 + 4 + 2 + 4 + 4
+    if len(out) < hdr_end + 2:
+        raise RuntimeError('BinHex: the header is cut short')
+    name = out[1:1 + n].decode('mac_roman')
+    p = 1 + n + 1
+    ftype, creator = bytes(out[p:p + 4]), bytes(out[p + 4:p + 8])
+    flags, dlen, rlen = struct.unpack('>HII', out[p + 8:p + 18])
+    hcrc = struct.unpack('>H', out[hdr_end:hdr_end + 2])[0]
+    if crc16(bytes(out[:hdr_end])) != hcrc:
+        raise RuntimeError('BinHex: the header checksum is wrong (a damaged download?)')
+    q = hdr_end + 2
+    data = bytes(out[q:q + dlen])
+    dcrc = struct.unpack('>H', out[q + dlen:q + dlen + 2])[0] if len(out) >= q + dlen + 2 else -1
+    q += dlen + 2
+    rsrc = bytes(out[q:q + rlen])
+    rcrc = struct.unpack('>H', out[q + rlen:q + rlen + 2])[0] if len(out) >= q + rlen + 2 else -1
+    if len(data) != dlen or crc16(data) != dcrc:
+        raise RuntimeError('BinHex: the data fork is cut short or its checksum is wrong (a damaged download?)')
+    if len(rsrc) != rlen or crc16(rsrc) != rcrc:
+        raise RuntimeError('BinHex: the resource fork is cut short or its checksum is wrong (a damaged download?)')
+    return macbinary_make(name, ftype, creator, flags, data, rsrc), name
+
+
+def native_forks(local):
+    """on macOS, a file's resource fork and Finder info (type, creator, flags) as the file system keeps them (what
+    The Unarchiver's unar writes when it unpacks a .sit): MacBinary II bytes, or None when the file has neither"""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        with open(local + '/..namedfork/rsrc', 'rb') as f:
+            rsrc = f.read()
+    except OSError:
+        rsrc = b''
+    finfo = b''
+    try:
+        import subprocess
+        hx = subprocess.run(['xattr', '-px', 'com.apple.FinderInfo', local], capture_output=True, text=True)
+        if hx.returncode == 0:
+            finfo = bytes.fromhex(''.join(hx.stdout.split()))
+    except (OSError, ValueError):
+        finfo = b''
+    if not rsrc and len(finfo) < 10:
+        return None
+    ftype, creator = (finfo[0:4], finfo[4:8]) if len(finfo) >= 8 else (b'????', b'????')
+    flags = struct.unpack('>H', finfo[8:10])[0] if len(finfo) >= 10 else 0
+    with open(local, 'rb') as f:
+        data = f.read()
+    return macbinary_make(os.path.basename(local).replace(':', '-')[:31], ftype, creator, flags, data, rsrc)
 
 
 # the type and creator of a file sent as it is, by its extension (Aurora68 Play's creator is PIPY)
@@ -1087,6 +1210,23 @@ def main():
             import io
             fobj = io.BytesIO(body); size = len(body); a.raw = True
             a.type, a.creator = a.type or 'TEXT', a.creator or 'ttxt'
+        elif not a.raw:
+            with open(a.local, 'rb') as f:
+                head = f.read(4096)
+            conv = None
+            if HQX_MARK in head or a.local.lower().endswith('.hqx'):   # BinHex: decoded here, sent as MacBinary
+                with open(a.local, 'rb') as f:
+                    conv, nm = binhex_decode(f.read())
+                print(f'{a.local}: BinHex 4.0, "{nm}"', file=sys.stderr)
+            elif not macbinary_info(head[:128], size):
+                conv = native_forks(a.local)        # macOS: a resource fork or Finder info of its own
+                if conv:
+                    print(f'{a.local}: its resource fork and Finder info (macOS) go with it', file=sys.stderr)
+            if conv:
+                import io
+                src = None
+                fobj = io.BytesIO(conv)
+                size = len(conv)
         with (open(src, 'rb') if src else fobj) as f:
             mb = None if a.raw else macbinary_info(f.read(128), size)
             if a.macbinary and not mb:
