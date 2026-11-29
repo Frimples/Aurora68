@@ -532,6 +532,7 @@ int main(void)
 		beat();
 		int got = WaitNextEvent(everyEvent, &ev, captured ? 0 : 10, 0);
 		if (got) switch (ev.what) {
+		case diskEvt: disk_event(&ev); break;
 		case mouseDown: mouse_down(&ev); break;
 		case mouseUp:
 			if (captured) { buttons &= ~1u; send(A68P_IN_MOUSE, 0, ev.modifiers, 0, 0, buttons); }

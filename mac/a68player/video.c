@@ -496,6 +496,7 @@ int main(void)
 	while (!quit) {
 		int got = WaitNextEvent(everyEvent, &ev, playing ? 1 : 20, 0);
 		if (got) switch (ev.what) {
+		case diskEvt: disk_event(&ev); break;
 		case mouseDown: mouse_down(&ev); break;
 		case keyDown: case autoKey: {
 			char ch = (char)(ev.message & charCodeMask);

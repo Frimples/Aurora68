@@ -842,6 +842,7 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
 
         /* Quick path - ROM is always valid as long as we don't use any fancy remapping, at least on Amiga */
 #ifdef PSMAC
+        { extern volatile uint32_t psmac_jit_rechecks; psmac_jit_rechecks++; }   // the floppy's write counters
         if ((unit->mt_M68kAddress >= 0x40000000 && unit->mt_M68kAddress < 0x50000000) ||
             (unit->mt_M68kAddress >= 0x800000 && unit->mt_M68kAddress < 0x900000)) {
 #else

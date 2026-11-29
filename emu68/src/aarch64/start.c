@@ -1980,6 +1980,7 @@ __asm__ volatile(
         k = (k & ~0xf0ull) | 13u << 4 | 1u << 2;                /* EVNTI = 13, EVNTEN */
         __asm__ volatile("msr CNTKCTL_EL1, %0; isb" :: "r"(k));
     }
+    { extern void psmac_se_iwm_prewarm(void); psmac_se_iwm_prewarm(); }   /* the ROM's floppy write code translated (docs/08 item 155) */
     psmac_boot_mark("68k released: the ROM's first instruction");
     psmac_splash_status("Starting the Macintosh...");
 #endif

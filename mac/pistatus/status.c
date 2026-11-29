@@ -931,6 +931,7 @@ static void modal_box(int w, int h, const char *head, const char *body)
 		if (!next_event(&ev, 10)) continue;
 		if (ev.what == updateEvt && (void *)ev.message != box) { update((void *)ev.message); SetPort(box); continue; }
 		switch (ev.what) {
+		case diskEvt: disk_event(&ev); break;
 		case updateEvt:
 			BeginUpdate(box);
 			TextFont(0); TextSize(12); TextFace(1); MoveTo(18, 28); DrawString(pstr(pbuf, head)); TextFace(0);

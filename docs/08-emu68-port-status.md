@@ -7896,3 +7896,47 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      1, and the boot goes on as before (see the run below). A drive on the other connector cannot be shown in MAME,
      which has none there; the owner's SE is the test: the line should say the lower connector, and a disk put in
      should mount.
+
+155. **The floppy that says nothing, the floppy's late bytes, and a Shut Down taken for a crash (30 November
+   2026).** Three findings from the owner's and a tester's SEs, one kernel (floppy test 4).
+   - *No "This disk is unreadable" dialog.* The owner's plain SE (800K drive, the IIci ROM's .Sony through the
+     real IWM) was given a high-density disk formatted 1.44 MB MFM, which an 800K drive cannot read: the driver
+     tried 36 times and gave DskErr -67 (noAdrMkErr), then nothing: no icon, no dialog, the disk left in; Cmd-Shift-1
+     then ejected it. Reproduced in the MAME SE (`macse_ps`, System 7.1 from the CHD, a 720K PC image made with
+     `mkfs.fat -C ... 720` in MAME's 800K drive, put in at 320 s by `mame/floppy.lua`, its time divisor 64): the same
+     36, later 54, failed reads and -67, and with the testbed's own PiPing in front (Startup Items), no dialog. The
+     same run with the Finder in front (`mac.inputadb=290` types a key, PiPing quits) shows "This disk is unreadable:
+     Do you want to initialize it?" with Eject, One-Sided and Two-Sided once the driver gives up. So nothing is
+     lost in the driver or the board layer: the disk-inserted event, its failed mount in the high word of the
+     message, goes to the program in front, and answering it with DIBadMount (Pack2) is that program's job; one that
+     ignores it leaves the disk with no word on the screen, on a real SE too. Aurora68's own programs ignored it.
+     Every C program now hands its disk events to `disk_event()` (`mac/c/toolbox.h`, `DIBadMount` in
+     `mac/c/traps.txt`): Aurora68 Log, Play, Display, Status, Slots, Video, Apple II and PC. With one of them in front
+     the dialog now comes as it does from the Finder (built and checked statically; the testbed's disk has the old
+     programs, so the run above is the Finder's dialog). The dialog's Two-Sided initializes the disk as 800K, which
+     is how the owner's HD disks become disks his SE can use.
+   - *The floppy's late bytes.* A tester's SE with floppy write test 2 wrote to a Floppy Emu on the external port:
+     `writes since the start: 14340 bytes in 19 runs (7 with a late byte or an underrun), 3430 polls found an
+     underrun, 20 unpolled, 0 after a poll that said full | the work of a byte: 14.8-20 us 21, 20-32 1, over 32 11;
+     the longest 75.0 us ..., its longest wait for the service core 0.2 us`. The eleven bytes over 32 us were all in
+     the first report with writes, the first sectors after start-up, and the wait behind the service core was
+     nothing: the time went on core 0 itself. What core 0 does the first time the 68k reaches a block is translate
+     it, tens of microseconds on the Pi; the write loop has a dozen blocks (every `tst.b (a3); bpl` poll starts one),
+     so the first sectors pay for all of them inside the sector, where a byte is due every 16 us. ROM blocks are
+     never re-checked by CRC after a cache flush (M68K_VerifyUnit's quick path), so once translated they stay.
+     Now the kernel translates the IIci ROM's track writer ($4086E810-$4086E8F8, Initialize), the delay between
+     sectors ($4086FDDC) and the sector writer ($408701B8-$408703EE) at every instruction before the 68k starts
+     (`psmac_se_iwm_prewarm`, after checking the ROM's bytes there; 335 blocks, `mac.iwmprewarm=off` leaves it).
+     The MAME SE starts as before with it (the Finder at 230 s) and no bad-PC report.
+   - *What the counters say now.* The "underrun" polls were mostly the end of each write: the driver polls until the
+     chip has run dry to know its last byte has gone, so that is now counted apart ("at a run's end, as a write
+     ends"), and only a dry chip followed by more bytes of the same run is an underrun. The "unpolled" writes were
+     one per run: the sync byte the driver writes before its first poll; counted apart too. A late byte is put down to
+     a JIT translation or a re-check of translated code when core 0 made one inside it (`JIT_CACHE_MISS`, a counter
+     in the re-check), else to neither: the next log says whether anything is left once the code is translated
+     ahead. `tools/iwm_write_test.c` has the two new cases (19 checks).
+   - *A Shut Down taken for a crash.* The tester's logs all said "saved after a crash record", the record being
+     `System error 42 () called at PC 0001fe18 in "Finder"`, `moveq #42,d0; clr.l $0A8C; _SysError`: dsShutDownAlert,
+     "You may now switch off your Macintosh" on a Mac without soft power, the end of an ordinary Shut Down. The crash
+     recorder (`psmac_crash.c`) now takes system error 42 as an event: `[MAC] Shut Down: the Mac may now be switched
+     off`, the disk images' writes flushed, and the log saved to the card under "saved at the Mac's Shut Down".

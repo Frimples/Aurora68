@@ -843,6 +843,57 @@ static int iwm_mode_keep;                         /* mac.iwmmode=keep */
 // work in them, polls that found the buffer full, polls that showed the underrun bit, data writes with no poll
 // since the last one (unpolled) or after a poll that said full (handshake ignored), and runs of writes (sectors:
 // a gap over 500 us starts a new one) with a late byte or an underrun. The heartbeat prints them ([PSMAC:IWM]).
+// the JIT's translations so far and its re-checks of translated code (M68k_Translator.c): the floppy's write
+// counters (below) say which of them a late byte had in it
+volatile uint32_t psmac_jit_rechecks;
+static uint32_t psmac_jit_translations(void)
+{
+    extern struct M68KState *__m68k_state;
+    return __m68k_state ? __m68k_state->JIT_CACHE_MISS : 0;
+}
+// The IIci ROM's floppy write code translated before the 68k starts (30 November 2026, docs/08 item 155). The JIT
+// translates a block the first time the 68k reaches it, tens of microseconds on the Pi; inside a sector, with an
+// IWM byte due every 16 us, that spoils the sector (a tester's Floppy Emu: "Incomplete Write", every byte over 32 us
+// in the first writes after start-up). So the sector writer, the track writer of a format and the delay between
+// sectors are translated at every instruction of theirs once, at start; ROM blocks are never re-checked by CRC
+// (M68K_VerifyUnit's quick path), so they stay valid for the whole run. mac.iwmprewarm=off leaves it.
+uint32_t psmac_iwm_prewarmed;
+void psmac_se_iwm_prewarm(void)
+{
+    static const uint32_t ranges[][2] = {
+        { 0x4086E810u, 0x4086E8F8u },            // the track writer (Initialize)
+        { 0x4086FDDCu, 0x4086FDF2u },            // the delay between sectors
+        { 0x408701B8u, 0x408703EEu },            // the sector writer, its loop at $40870274-$40870346
+    };
+    extern int psmac_mmu_full;
+    extern const char *psmac_option(const char *);
+    const char *o = psmac_option("mac.iwmprewarm");
+    if (!psmac_board_se || psmac_mmu_full || (o && o[0] == 'o' && o[1] == 'f')) {
+        return;
+    }
+    // the IIci ROM's code where the ranges say: the sector writer's sync byte and the delay's first instructions
+    volatile const uint16_t *w1 = (const uint16_t *)(uintptr_t)0x4087026Eu, *w2 = (const uint16_t *)(uintptr_t)0x4086FDDCu;
+    if (w1[0] != 0x117C || w1[1] != 0x00AA || w1[2] != 0x0400 || w2[0] != 0x2F0A || w2[1] != 0x2478) {
+        kprintf("[PSMAC:SE] floppy: not the IIci ROM's write code where expected: not translated ahead\n");
+        return;
+    }
+    struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr);
+    int M68K_GetINSNLength(uint16_t *insn_stream);
+    for (unsigned r = 0; r < sizeof ranges / sizeof ranges[0]; r++) {
+        uint32_t pc = ranges[r][0];
+        while (pc < ranges[r][1]) {
+            M68K_GetTranslationUnit((uint16_t *)(uintptr_t)pc);
+            psmac_iwm_prewarmed++;
+            int len = M68K_GetINSNLength((uint16_t *)(uintptr_t)pc);
+            if (len <= 0 || len > 11) {
+                break;
+            }
+            pc += 2u * (uint32_t)len;
+        }
+    }
+    kprintf("[PSMAC:SE] floppy: the ROM's write code translated before the start (%u blocks; mac.iwmprewarm=off "
+            "leaves it)\n", psmac_iwm_prewarmed);
+}
 #define IWM_W_HIST 6
 static const uint32_t iwm_w_edge_ns[IWM_W_HIST - 1] = { 8000, 12000, 14800, 20000, 32000 };
 static struct {
@@ -852,6 +903,11 @@ static uint32_t iwm_w_gap_max, iwm_w_work_max, iwm_w_wait_max, iwm_w_wait_errand
 static uint64_t iwm_w_last, iwm_w_full_t;        // the last data write; the start of polling a full buffer (0: none)
 static int iwm_w_poll;                           // since the last data write: 0 no poll, 1 a poll said empty, 2 full
 static int iwm_w_run_bad, iwm_w_run_open;
+static int iwm_w_ur_pending;                     // a poll showed the underrun bit since the last data write
+// what core 0 did in a late byte: JIT translations and re-checks of translated code (M68k_Translator.c) since the
+// data write before; a late byte with neither is something else (the fault path, the wire)
+static uint32_t iwm_w_tr_last, iwm_w_rc_last;
+static struct { uint32_t translate, recheck, other, unpolled_first, underrun_end; } iwm_wc;
 static uint32_t iwm_w_gap_wait, iwm_w_gap_errand;   // the longest wait for the service core in the current gap
 static volatile uint64_t iwm_wr_t;               // core 0 writes, the service core reads: the last data write
 static uint32_t ticks_ns(uint64_t t);
@@ -874,6 +930,10 @@ static void iwm_w_note_wait(void)
 }
 static void iwm_w_close_run(void)
 {
+    if (iwm_w_ur_pending) {
+        iwm_wc.underrun_end++;                   // the chip ran dry after the run's last byte: how a write ends
+        iwm_w_ur_pending = 0;
+    }
     if (iwm_w_run_open) {
         iwm_w.runs++;
         if (iwm_w_run_bad) {
@@ -889,8 +949,7 @@ static void iwm_w_poll_done(uint32_t r, uint64_t t0)
     iwm_w.polls++;
     iwm_w_note_wait();
     if (!(r & 0x40) && iwm_w_run_open) {
-        iwm_w.underrun++;
-        iwm_w_run_bad = 1;
+        iwm_w_ur_pending = 1;                    // counted as an underrun only if the run goes on (iwm_w_data)
     }
     if (r & 0x80) {
         iwm_w_poll = iwm_w_poll == 2 ? 3 : 1;    // 3: empty after polling a full buffer
@@ -907,15 +966,24 @@ static void iwm_w_data(uint64_t t)
 {
     iwm_w.bytes++;
     iwm_w_note_wait();
-    if (iwm_w_poll == 0) {
+    uint64_t g = iwm_w_last ? t - iwm_w_last : ~0ull;
+    int first = g > asc_hz() / 2000;             // over 500 us since the last: the first byte of a run
+    if (iwm_w_ur_pending && !first) {
+        iwm_w.underrun++;                        // the chip ran dry in the middle of a run: a spoilt sector
+        iwm_w_run_bad = 1;
+        iwm_w_ur_pending = 0;
+    }
+    uint32_t tr = psmac_jit_translations(), rc = psmac_jit_rechecks;
+    if (iwm_w_poll == 0 && first) {
+        iwm_wc.unpolled_first++;                 // a run's first byte (the sync byte) goes in without a poll
+    } else if (iwm_w_poll == 0) {
         iwm_w.unpolled++;
     } else if (iwm_w_poll == 2) {
         iwm_w.ignored++;
     } else if (iwm_w_poll == 3) {
         iwm_w.slack++;                           // the driver had to wait for the chip: it is ahead
     }
-    uint64_t g = iwm_w_last ? t - iwm_w_last : ~0ull;
-    if (g > asc_hz() / 2000) {                   // over 500 us: a new run (a sector, or a track's worth)
+    if (first) {                                 // over 500 us: a new run (a sector, or a track's worth)
         iwm_w_close_run();
         iwm_w_run_open = 1;
     } else {
@@ -930,6 +998,13 @@ static void iwm_w_data(uint64_t t)
         if (work_ns >= 14800) {
             iwm_w.late++;
             iwm_w_run_bad = 1;
+            if (tr != iwm_w_tr_last) {
+                iwm_wc.translate++;
+            } else if (rc != iwm_w_rc_last) {
+                iwm_wc.recheck++;
+            } else {
+                iwm_wc.other++;
+            }
         }
         if (gap_ns > iwm_w_gap_max) {
             iwm_w_gap_max = gap_ns;
@@ -940,6 +1015,8 @@ static void iwm_w_data(uint64_t t)
             iwm_w_wait_errand = iwm_w_gap_errand;
         }
     }
+    iwm_w_tr_last = tr;
+    iwm_w_rc_last = rc;
     iwm_w_last = t;
     iwm_wr_t = t;
     iwm_w_full_t = 0;
@@ -2268,13 +2345,16 @@ static void iwm_report(void)
         }
         if (iwm_w.bytes) {
             kprintf("[PSMAC:IWM]   writes since the start: %u bytes in %u runs (%u with a late byte or an underrun), "
-                    "%u polls found an underrun, %u unpolled, %u after a poll that said full | the work of a byte: "
-                    "14.8-20 us %u, 20-32 %u, over 32 %u; the longest %u.%u us (gap %u.%u us), its longest wait for the "
-                    "service core %u.%u us behind %s\n",
-                    iwm_w.bytes, iwm_w.runs, iwm_w.runs_bad, iwm_w.underrun, iwm_w.unpolled, iwm_w.ignored,
-                    iwm_w.hist[3], iwm_w.hist[4], iwm_w.hist[5], all_work_max / 1000, all_work_max % 1000 / 100,
+                    "%u underruns in the middle of a run (%u at a run's end, as a write ends), %u unpolled (%u first bytes "
+                    "of a run, as the driver writes them), %u after a poll that said full | the work of a byte: "
+                    "14.8-20 us %u, 20-32 %u, over 32 %u (with a JIT translation in it %u, a re-check of translated code "
+                    "%u, neither %u); the longest %u.%u us (gap %u.%u us), its longest wait for the service core %u.%u us "
+                    "behind %s | the floppy code translated before the 68k started: %u blocks\n",
+                    iwm_w.bytes, iwm_w.runs, iwm_w.runs_bad, iwm_w.underrun, iwm_wc.underrun_end, iwm_w.unpolled,
+                    iwm_wc.unpolled_first, iwm_w.ignored, iwm_w.hist[3], iwm_w.hist[4], iwm_w.hist[5],
+                    iwm_wc.translate, iwm_wc.recheck, iwm_wc.other, all_work_max / 1000, all_work_max % 1000 / 100,
                     all_gap_max / 1000, all_gap_max % 1000 / 100, all_wait_max / 1000, all_wait_max % 1000 / 100,
-                    psmac_errand_name((int)all_errand));
+                    psmac_errand_name((int)all_errand), psmac_iwm_prewarmed);
         }
     }
     /* the driver's own count of failed reads and writes (SonyVars+250, raised at $4086D36C before each retry)

@@ -871,6 +871,7 @@ static void modal_box(int w, int h, const char *head, const char *body, int icon
 		if (ev.what == updateEvt && (void *)ev.message != box) { update((void *)ev.message); SetPort(box); continue; }
 		if (ev.what == activateEvt) { if ((void *)ev.message == win) { activate(ev.modifiers & activeFlag); SetPort(box); } continue; }
 		switch (ev.what) {
+		case diskEvt: disk_event(&ev); break;
 		case updateEvt:
 			BeginUpdate(box);
 			if (ih) PlotIcon(&ic, ih);

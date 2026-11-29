@@ -81,6 +81,17 @@ _Static_assert(sizeof(EventRecord) == 16, "EventRecord");
 
 #include "toolbox_gen.h"
 
+/* A disk-inserted event whose mount failed (an error in the message's high word: a blank disk, a PC or 1.4 MB disk in
+   an 800K drive) is the frontmost program's to answer with DIBadMount, which offers Eject or Initialize; a program
+   that ignores it leaves the disk in the drive with no word on the screen (docs/08 item 155). Every program's event
+   loop hands its disk events here. */
+static inline void disk_event(const EventRecord *ev)
+{
+    if (ev->what == diskEvt && (ev->message >> 16) != 0) {
+        DIBadMount(((long)80 << 16) | 112, ev->message, 0);   /* the dialog's top left, as Inside Macintosh's examples */
+    }
+}
+
 /* libc.c */
 void *memcpy(void *d, const void *s, unsigned long n);
 void *memmove(void *d, const void *s, unsigned long n);

@@ -13,6 +13,8 @@ static inline uint64_t asc_hz(void) { return 19200000; }
 static uint32_t ticks_ns(uint64_t t) { return (uint32_t)(t * 1000000000ull / asc_hz()); }
 volatile uint32_t psmac_iwm_req_wait_ns; volatile uint8_t psmac_iwm_req_errand;
 const char *psmac_errand_name(int e) { return e == 2 ? "the speaker's halves" : "the service loop"; }
+volatile uint32_t psmac_jit_rechecks; static uint32_t sim_translations;   // the JIT's counters, as core 0 has them
+static uint32_t psmac_jit_translations(void) { return sim_translations; }
 #include "iwm_w_block.h"                  // the write counters, cut from psmac_board_se.c by iwm_write_test.sh
 
 static void us(double u) { sim_t += (uint64_t)(u * 19.2); }
@@ -79,6 +81,23 @@ int main(void)
     iwm_w_work_max = 0; psmac_iwm_req_errand = 2; psmac_iwm_req_wait_ns = 30000;
     sector(3, 1.0, 1.5, 2, 30.0);
     CHECK(iwm_w_wait_max == 30000 && iwm_w_wait_errand == 2, "wait %u errand %u", iwm_w_wait_max, iwm_w_wait_errand);
+    // 6. the end of a write: the driver polls until the chip has run dry (the underrun bit), then stops; that is
+    //    no underrun in the middle of a run, and the run's first byte (the sync byte, unpolled) is no fault either
+    us(2000);
+    uint32_t ur0 = iwm_w.underrun, ue0 = iwm_wc.underrun_end, up0 = iwm_w.unpolled, uf0 = iwm_wc.unpolled_first;
+    chip_empty_at = now_us() + 16; buffer_full = 0; underrun = 0;
+    datawrite(1);                             // the sync byte, no poll before it
+    for (int i = 0; i < 20; i++) { us(1); while (!(poll(1.5) & 0x80)) ; datawrite(1.5); }
+    while (poll(1.5) & 0x40) ;                // until the underrun bit: the last byte has gone
+    us(2000); sector(2, 1.0, 1.5, 0, 0);      // the next run closes this one
+    CHECK(iwm_w.underrun == ur0, "underrun in a clean write's end %u", iwm_w.underrun - ur0);
+    CHECK(iwm_wc.underrun_end - ue0 == 1, "underrun at the end %u", iwm_wc.underrun_end - ue0);
+    CHECK(iwm_w.unpolled == up0 && iwm_wc.unpolled_first - uf0 >= 1, "unpolled %u first %u", iwm_w.unpolled - up0, iwm_wc.unpolled_first - uf0);
+    // 7. a late byte with a JIT translation in it is put down to the translation
+    uint32_t tr0 = iwm_wc.translate, ot0 = iwm_wc.other;
+    us(2000); chip_empty_at = now_us() + 16; buffer_full = 0; underrun = 0;
+    for (int i = 0; i < 10; i++) { us(1); if (i == 5) { sim_translations++; us(40); } while (!(poll(1.5) & 0x80)) ; datawrite(1.5); }
+    CHECK(iwm_wc.translate - tr0 == 1 && iwm_wc.other == ot0, "translate %u other %u", iwm_wc.translate - tr0, iwm_wc.other - ot0);
     printf("iwm write counters: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

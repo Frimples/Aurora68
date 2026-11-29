@@ -250,6 +250,17 @@ void psmac_crash_poll(void)
         extern void psmac_card_flush_soon(const char *);
         psmac_card_flush_soon("the Mac has shut down");  /* the disk images' last writes on the card before the power goes (psmac_card.c) */
     }
+    if (id == 42) {
+        // dsShutDownAlert: "You may now switch off your Macintosh", a Mac without soft power at the end of Shut Down
+        // (the Finder: moveq #42,d0; _SysError). An event, not a crash: one line, and the log to the card (docs/08
+        // item 155; until then it was saved as "after a crash record")
+        extern void psmac_card_flush_soon(const char *);
+        extern int psmac_card_save_log(int);
+        kprintf("[MAC] Shut Down: the Mac may now be switched off\n");
+        psmac_card_flush_soon("the Mac has shut down");
+        psmac_card_save_log(4);
+        return;
+    }
     if (id <= 0 || id == 40 || id >= 20000) return;     /* "Welcome to Macintosh", the shutdown and disk alerts */
     if (id == 30) {                                      /* dsReinsert: the disk-switch dialog, not a crash */
         kprintf("[PSMAC:DISK] the Mac asks for a disk that is offline (\"Please insert the disk\", system error 30): put the USB stick back in, or press Command-period\n");

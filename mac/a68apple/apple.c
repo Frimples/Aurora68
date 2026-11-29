@@ -492,6 +492,7 @@ int main(void)
 		beat();
 		int got = WaitNextEvent(everyEvent, &ev, disks_sleep(captured ? 1 : 6), 0);
 		if (got) switch (ev.what) {
+		case diskEvt: disk_event(&ev); break;
 		case 23: disks_hle(&ev); break;          /* kHighLevelEvent: an Apple event (Open Documents: images dropped on the icon) */
 		case mouseDown: mouse_down(&ev); break;
 		case keyDown: case autoKey: case keyUp: {
