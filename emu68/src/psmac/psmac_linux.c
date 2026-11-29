@@ -28,6 +28,7 @@
 #define BI_MEMCHUNK 0x0005u
 #define BI_RAMDISK 0x0006u
 #define BI_COMMAND_LINE 0x0007u
+#define BI_RNG_SEED 0x0008u
 #define BI_MAC_MODEL 0x8000u
 #define BI_MAC_VADDR 0x8001u
 #define BI_MAC_VDEPTH 0x8002u
@@ -180,6 +181,30 @@ static void linux_disk_args(void)
     }
 }
 
+// The penguin at the top of the console: off unless mac.linuxlogo=on (logo.nologo on the command line), so that the
+// boot messages start at the top; a logo.* word in mac.linuxargs is left as it is
+static void linux_logo_args(void)
+{
+    const char *o = psmac_option("mac.linuxlogo");
+    if (o && (o[0] == 'o' || o[0] == '1' || o[0] == 'y') && o[1] != 'f') {
+        return;
+    }
+    uint32_t len = (uint32_t)strlen(lx.args);
+    for (uint32_t i = 0; i + 5 <= len; i++) {
+        if ((i == 0 || lx.args[i - 1] == ' ') && starts_with(lx.args + i, "logo.")) {
+            return;
+        }
+    }
+    static const char word[] = "logo.nologo";
+    if (len + sizeof word + 1 > sizeof lx.args) {
+        return;
+    }
+    lx.args[len] = ' ';
+    for (uint32_t k = 0; k < sizeof word; k++) {
+        lx.args[len + 1 + k] = word[k];
+    }
+}
+
 // core 0, in psmac_setup_memory before the mailbox and core 3: the option, the checks, the files into RAM
 void psmac_linux_read(void)
 {
@@ -256,6 +281,7 @@ void psmac_linux_read(void)
         lx.args[k] = 0;
     }
     linux_disk_args();
+    linux_logo_args();
     lx.state = 1;
 }
 
@@ -322,6 +348,35 @@ static void bi_put32(struct BiWriter *b, uint32_t tag, uint32_t v)
     uint8_t d[4];
     put32(d, v);
     bi_put(b, tag, d, 4);
+}
+
+// A seed for Linux's random generator from the BCM2835's hardware generator (BI_RNG_SEED: a 16-bit length, then
+// the bytes; Linux credits it, random.trust_bootloader being on by default, and zeroes it). Without it Linux's
+// generator gathers its entropy from timer jitter on a 68030 with no cycle counter, which took minutes on the SE
+// before chronyd and sshd could start ("crng init done"). 1 when every word came from the hardware, else 0 and no
+// seed is given: a seed of counters would be credited as if it were random.
+static int hw_seed(uint8_t *out, uint32_t n)
+{
+    uintptr_t base = (uintptr_t)(PSMAC_PERIPH_HI + 0x104000u);   // RNG_CTRL, +4 RNG_STATUS, +8 RNG_DATA
+    if (!(rd32le(base) & 1u)) {
+        wr32le(base + 0x4, 0x40000u);           // the first 0x40000 values are thrown away (the generator warms up)
+        wr32le(base, 1u);
+    }
+    uint64_t hz, t0, t;
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+    __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t0));
+    for (uint32_t i = 0; i < n; i += 4) {
+        while (!(rd32le(base + 0x4) >> 24)) {
+            __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t));
+            if (t - t0 > hz) {                  // a second for all of it
+                for (uint32_t k = 0; k < n; k++) out[k] = 0;
+                return 0;
+            }
+        }
+        uint32_t v = rd32le(base + 0x8);
+        for (uint32_t k = 0; k < 4 && i + k < n; k++) out[i + k] = (uint8_t)(v >> (8 * k));
+    }
+    return 1;
 }
 
 // The version the kernel says it speaks to a Mac booter: the table at _stext (struct bootversion: a branch, the
@@ -447,6 +502,18 @@ void psmac_linux_place(void)
         bi_put(&b, BI_RAMDISK, chunk, 8);
     }
     bi_put(&b, BI_COMMAND_LINE, lx.args, (uint32_t)strlen(lx.args) + 1);
+    {
+        uint8_t seed[2 + 32];
+        seed[0] = 0;
+        seed[1] = 32;
+        if (hw_seed(seed + 2, 32)) {
+            bi_put(&b, BI_RNG_SEED, seed, sizeof seed);
+            kprintf("[LINUX] a 32-byte seed for Linux's random generator, from the Pi's hardware generator\n");
+        } else {
+            kprintf("[LINUX] the Pi's hardware random generator gave nothing: Linux gathers its own entropy (slowly)\n");
+        }
+        for (unsigned k = 0; k < sizeof seed; k++) ((volatile uint8_t *)seed)[k] = 0;
+    }
     bi_put32(&b, BI_MAC_MODEL, MAC_MODEL_IICI);
     if (screen) {
         bi_put32(&b, BI_MAC_VADDR, base);
