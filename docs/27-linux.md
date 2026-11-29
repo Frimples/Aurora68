@@ -424,6 +424,20 @@ libc: no locales package, no `locale-gen` on a 68030) and comments the `AcceptEn
 same by hand: `echo LANG=C.UTF-8 > /etc/default/locale`, `#` before `AcceptEnv` in `/etc/ssh/sshd_config`,
 `/etc/init.d/ssh restart`.
 
+**On the owner's SE, test 4** (29 November 2026; `kernel8.img` of 4e24d89, before the read-ahead change, which
+does not touch `O_DIRECT` reads), the same two commands as the baseline:
+
+| 16 MiB | test 3, `/dev/sda` through the 5380 | test 4, `/dev/vda` |
+|---|---|---|
+| `dd if=/dev/sdX of=/dev/null bs=64k count=256 iflag=direct` | 9.93 s, 1.7 MB/s | 1.73 s, 9.7 MB/s |
+| `dd if=/dev/zero of=/root/ddtest bs=64k count=256 conv=fsync` | 17.6 s, 952 kB/s | 7.11 s, 2.4 MB/s |
+
+Writes gain less because they never waited for the card: the image's changes go to the card's cache and are written
+back by the service core after a second of quiet (or five seconds after the first change, `psmac_card.c`), so what
+the write test measures now is mostly Linux's own work on the emulated 68030 (ext4's journal and allocation, the
+copies). The same holds for `fsync`: it returns before the card has the data, so after heavy writing the SE wants
+some seconds after `poweroff` before it is switched off, as under Mac OS.
+
 ## 11. Open
 
 - The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a
