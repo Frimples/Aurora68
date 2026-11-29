@@ -516,6 +516,7 @@ aurora68.py pull ":Documents:Letter" [letter.txt] [--text]      the data fork (-
 aurora68.py pull ":Applications:MacPaint" --macbinary           MacPaint.bin: both forks, type, creator, dates
 aurora68.py push MacPaint.bin ":Applications:"                   MacBinary: its forks, type and creator, its name
 aurora68.py push Railgun.hqx ":Games:"                          BinHex: decoded on the computer, sent as MacBinary
+aurora68.py push macmame.sit.hqx ":Games:"                      StuffIt: unpacked with unar, the folder sent
 aurora68.py push notes.txt ":Documents:" --text                  UTF-8 to Mac Roman, TEXT/ttxt
 aurora68.py push song.mp3 ":Aurora68:Aurora68 Play:Music:"       MPG3/PIPY by the extension
 aurora68.py push x.bin "Mac HD:New:Deeper:x" --mkdir --force --type BINA --creator ????
@@ -529,10 +530,15 @@ creator), `.aif`/`.aiff` AIFF/PIPY, `.wav` WAVE/PIPY, anything else ????/????; `
 override. A file is taken as MacBinary when its header checks (MacBinary II's CRC, the forks' lengths against
 the file's size); `--raw` sends it as data, `--macbinary` insists. Since 29 November 2026 a BinHex 4.0 file (`.hqx`, or any file with the
 "(This file must be converted with BinHex 4.0)" line) is decoded on the computer, its three checksums checked, and
-sent as MacBinary, so the Mac gets its forks, type and creator without StuffIt Expander; a `.sit.hqx` arrives as
-the StuffIt archive inside, which still needs StuffIt Expander on the Mac, or unpack it on the computer first with
-The Unarchiver's command line (`brew install unar`, then `unar FILE.sit`). On macOS a file that has a resource fork
-or Finder info of its own (as unar leaves an unpacked classic file) is sent with them, as MacBinary. A pull is written to `NAME.part` and renamed
+sent as MacBinary, so the Mac gets its forks, type and creator without StuffIt Expander. A StuffIt or Compact Pro
+archive (`.sit`, `.sitx`, `.cpt`, also inside a `.hqx` or a MacBinary file) is unpacked on the computer with The
+Unarchiver's command line when it is installed (`brew install unar`; `unar` from a Linux distribution's package
+works too) and what is inside is sent into the folder PATH names, its folders made, empty ones included:
+`aurora68.py push macmame.sit.hqx ":Games:"` gives ":Games:MacMAME:..." with every file's forks, type and creator.
+`--keep-archive` sends the archive itself; without unar it is sent as it is, with a hint (StuffIt Expander unpacks it
+on the Mac). A self-extracting `.sea` is an application, sent as it is. A file with a resource fork or Finder info
+of its own is sent with them, as MacBinary: on macOS the file system's (what unar writes there), elsewhere an
+AppleDouble `._` file beside it (what unar writes off macOS, and what a Mac leaves on FAT disks). A pull is written to `NAME.part` and renamed
 once it is whole. Like the other commands, when `AURORA68_URL` has no port and port 80 does not answer within
 two seconds, the tools try 8068 (the port the kernel keeps when it shares the Mac's address on the WiFi) and
 say on stderr which answered.

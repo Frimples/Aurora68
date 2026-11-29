@@ -36,8 +36,10 @@ applications"). Paths are the Mac's: "Mac HD:Folder:File", and ":Folder:File" on
                                                  forks, type, creator and dates as MacBinary II (LOCAL.bin)
   aurora68.py push LOCAL PATH [--force] [--mkdir] [--type TEXT --creator ttxt] [--raw] [--text]
                                                  a file to the Mac: MacBinary input keeps its forks, type and creator,
-                                                 and so does BinHex (.hqx: decoded here) and, on macOS, a file with a
-                                                 resource fork or Finder info (as unar unpacks a .sit);
+                                                 and so do BinHex (.hqx: decoded here) and a file with a resource fork
+                                                 of its own (macOS, or an AppleDouble ._ file); a StuffIt archive
+                                                 (.sit, .cpt, also in a .hqx) is unpacked here with unar when it is
+                                                 installed and its folder sent (--keep-archive: the archive itself);
                                                  anything else is the data fork, typed by its extension (.txt TEXT/ttxt,
                                                  .mp3 MPG3/PIPY ...); PATH ending in ':' is a folder; never overwrites
                                                  without --force, makes missing folders only with --mkdir;
@@ -496,7 +498,7 @@ def binhex_decode(text):
             continue
         if c not in look:
             raise RuntimeError(f'BinHex: a character outside its alphabet ({chr(c)!r})')
-        bits = (bits << 6) | look[c]
+        bits = ((bits << 6) | look[c]) & 0x3FFF       # never more than 14 bits waiting
         nbits += 6
         if nbits >= 8:
             nbits -= 8
@@ -541,10 +543,27 @@ def binhex_decode(text):
 
 
 def native_forks(local):
-    """on macOS, a file's resource fork and Finder info (type, creator, flags) as the file system keeps them (what
-    The Unarchiver's unar writes when it unpacks a .sit): MacBinary II bytes, or None when the file has neither"""
-    if sys.platform != 'darwin':
+    """a file's own resource fork and Finder info (type, creator, flags) as MacBinary II bytes, or None when it has
+    neither: an AppleDouble ._ file beside it (unar off macOS, copies from a Mac on FAT disks), or on macOS the file
+    system's own (what unar writes there when it unpacks a .sit)"""
+    ad = appledouble_forks(os.path.join(os.path.dirname(local), '._' + os.path.basename(local)))
+    if ad is not None:
+        rsrc, finfo = ad
+    elif sys.platform == 'darwin':
+        rsrc, finfo = native_mac_forks(local)
+    else:
         return None
+    if not rsrc and len(finfo) < 10:
+        return None
+    ftype, creator = (finfo[0:4], finfo[4:8]) if len(finfo) >= 8 else (b'????', b'????')
+    flags = struct.unpack('>H', finfo[8:10])[0] if len(finfo) >= 10 else 0
+    with open(local, 'rb') as f:
+        data = f.read()
+    return macbinary_make(os.path.basename(local).replace(':', '-')[:31], ftype, creator, flags, data, rsrc)
+
+
+def native_mac_forks(local):
+    """macOS: a file's resource fork (..namedfork/rsrc) and Finder info (the com.apple.FinderInfo attribute)"""
     try:
         with open(local + '/..namedfork/rsrc', 'rb') as f:
             rsrc = f.read()
@@ -558,13 +577,137 @@ def native_forks(local):
             finfo = bytes.fromhex(''.join(hx.stdout.split()))
     except (OSError, ValueError):
         finfo = b''
-    if not rsrc and len(finfo) < 10:
+    return rsrc, finfo
+
+
+ARCHIVE_TYPES = {b'SIT!', b'SITD', b'SIT5', b'SITX', b'PACT'}       # StuffIt 1-5, StuffIt X, Compact Pro
+ARCHIVE_EXTS = ('.sit', '.sitx', '.cpt')
+
+
+def unar_unpack(local):
+    """a StuffIt or Compact Pro archive (also inside a .hqx) unpacked with The Unarchiver's command line (unar) into a
+    new temporary folder, whose path is returned; None when the file is not such an archive, or unar is missing (then
+    it is sent as it is). A self-extracting .sea is an application the Mac runs, so it is sent as it is"""
+    low = local.lower()
+    if low.endswith('.hqx'):
+        try:
+            with open(local, 'rb') as f:
+                mb, nm = binhex_decode(f.read())
+        except (OSError, RuntimeError):
+            return None
+        is_arc = mb[65:69] in ARCHIVE_TYPES or nm.lower().endswith(ARCHIVE_EXTS)
+    else:
+        try:
+            with open(local, 'rb') as f:
+                head = f.read(128)
+        except OSError:
+            return None
+        is_arc = low.endswith(ARCHIVE_EXTS) or head[:4] == b'SIT!' or head.startswith(b'StuffIt (c)1997')
+        mbi = macbinary_info(head, os.path.getsize(local))
+        if mbi and mbi['type'].encode('mac_roman') in ARCHIVE_TYPES:
+            is_arc = True
+    if not is_arc:
         return None
-    ftype, creator = (finfo[0:4], finfo[4:8]) if len(finfo) >= 8 else (b'????', b'????')
-    flags = struct.unpack('>H', finfo[8:10])[0] if len(finfo) >= 10 else 0
-    with open(local, 'rb') as f:
-        data = f.read()
-    return macbinary_make(os.path.basename(local).replace(':', '-')[:31], ftype, creator, flags, data, rsrc)
+    import shutil, subprocess, tempfile
+    unar = shutil.which('unar')
+    if not unar:
+        print(f'{local}: a StuffIt or Compact Pro archive, sent as it is (StuffIt Expander unpacks it on the Mac). To '
+              f'unpack it here and send what is inside, install The Unarchiver\'s command line: brew install unar',
+              file=sys.stderr)
+        return None
+    tmp = tempfile.mkdtemp(prefix='aurora68-unar-')
+    forks = 'fork' if sys.platform == 'darwin' else 'hidden'   # macOS: real resource forks; else AppleDouble ._ files
+    res = subprocess.run([unar, '-q', '-o', tmp, '-forks', forks, '-D', local], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f'unar could not unpack {local}: {(res.stderr or res.stdout).strip()}')
+    print(f'{local}: unpacked with unar', file=sys.stderr)
+    return tmp
+
+
+def appledouble_forks(path):
+    """the resource fork and Finder info from an AppleDouble file (._name, as unar writes off macOS), or None"""
+    try:
+        with open(path, 'rb') as f:
+            ad = f.read()
+    except OSError:
+        return None
+    if len(ad) < 26 or ad[:4] != b'\x00\x05\x16\x07':
+        return None
+    n = struct.unpack('>H', ad[24:26])[0]
+    rsrc, finfo = b'', b''
+    for k in range(n):
+        eid, off, ln = struct.unpack('>III', ad[26 + 12 * k:38 + 12 * k])
+        if eid == 2:
+            rsrc = ad[off:off + ln]
+        elif eid == 9:
+            finfo = ad[off:off + ln]
+    return rsrc, finfo
+
+
+def push_one(r, a, local, mac_path):
+    """one local file to the Mac (aurora68.py push): MacBinary, BinHex, a file with its own forks (macOS, or an
+    AppleDouble ._ file beside it), text or plain data, as the options say"""
+    t0 = time.time()
+    size = os.path.getsize(local)
+    src = local
+    if a.text:                                  # the Mac's text: Mac Roman, carriage returns
+        with open(local, encoding='utf-8') as f:
+            body = f.read().replace('\r\n', '\n').replace('\n', '\r').encode('mac_roman', 'replace')
+        src = None
+        import io
+        fobj = io.BytesIO(body); size = len(body); a.raw = True
+        a.type, a.creator = a.type or 'TEXT', a.creator or 'ttxt'
+    elif not a.raw:
+        with open(local, 'rb') as f:
+            head = f.read(4096)
+        conv = None
+        if HQX_MARK in head or local.lower().endswith('.hqx'):   # BinHex: decoded here, sent as MacBinary
+            with open(local, 'rb') as f:
+                conv, nm = binhex_decode(f.read())
+            print(f'{local}: BinHex 4.0, "{nm}"', file=sys.stderr)
+        elif not macbinary_info(head[:128], size):
+            conv = native_forks(local)        # macOS: a resource fork or Finder info of its own
+            if conv:
+                print(f'{local}: its resource fork and Finder info go with it', file=sys.stderr)
+        if conv:
+            import io
+            src = None
+            fobj = io.BytesIO(conv)
+            size = len(conv)
+    with (open(src, 'rb') if src else fobj) as f:
+        mb = None if a.raw else macbinary_info(f.read(128), size)
+        if a.macbinary and not mb:
+            raise RuntimeError(f'{local} is not a MacBinary file')
+        path = mac_path
+        target = path + (mb['name'] if mb else mac_name(local)) if path.endswith(':') else path
+        try:                                    # a folder of that name is there: say so before sending
+            there = r.info(target)
+        except RuntimeError:
+            there = {}
+        if there.get('kind') == 'folder':
+            raise RuntimeError(f'"{target}" is a folder, so the file cannot replace it: to put it inside, '
+                               f'push to "{target}:"')
+        if mb:
+            kind = f'MacBinary: {mb["type"]}/{mb["creator"]}, data {mb["data"]}, resources {mb["rsrc"]}'
+            pr = Progress('push ' + target.split(':')[-1], size, quiet=a.quiet)
+            try:
+                res = r.push(f, size, path, macbinary=True, force=a.force, mkdir=a.mkdir, progress=pr)
+            finally:
+                pr.finish()
+        else:
+            t, c = TYPES.get(os.path.splitext(local)[1].lower(), ('????', '????'))
+            t, c = a.type or t, a.creator or c
+            if path.endswith(':'):
+                path += mac_name(local)
+            kind = f'data fork, {t}/{c}'
+            pr = Progress('push ' + path.split(':')[-1], size, quiet=a.quiet)
+            try:
+                res = r.push(f, size, path, ftype=t, creator=c, force=a.force, mkdir=a.mkdir, progress=pr)
+            finally:
+                pr.finish()
+    dt = time.time() - t0
+    print(f'{res["path"]}: {size} bytes ({kind}) in {dt:.2f} s, {human(size / max(dt, 1e-3))}/s')
+    return res
 
 
 # the type and creator of a file sent as it is, by its extension (Aurora68 Play's creator is PIPY)
@@ -1094,6 +1237,7 @@ def main():
     p.add_argument('--macbinary', action='store_true'); p.add_argument('--rsrc', action='store_true', help='the resource fork instead of the data fork')
     p.add_argument('--text', action='store_true', help='Mac text to UTF-8 with newlines')
     p = sub.add_parser('push', help='a file to the Mac (MacBinary keeps its forks and type)'); p.add_argument('local'); p.add_argument('path')
+    p.add_argument('--keep-archive', action='store_true', help='send a StuffIt archive as it is (no unar)')
     p.add_argument('-q', '--quiet', action='store_true', default=argparse.SUPPRESS, help='no progress display')
     p.add_argument('--force', action='store_true', help='replace a file that is there'); p.add_argument('--mkdir', action='store_true', help='make missing folders')
     p.add_argument('--type'); p.add_argument('--creator'); p.add_argument('--raw', action='store_true', help='send a MacBinary file as it is, as data')
@@ -1200,66 +1344,33 @@ def main():
         print(f'{local}: {got} bytes ({h.get("x-aurora-format")}, {tc}, data {h.get("x-aurora-data-length")}, '
               f'resources {h.get("x-aurora-rsrc-length")}) in {dt:.2f} s, {human(got / max(dt, 1e-3))}/s')
     elif a.cmd == 'push':
-        t0 = time.time()
-        size = os.path.getsize(a.local)
-        src = a.local
-        if a.text:                                  # the Mac's text: Mac Roman, carriage returns
-            with open(a.local, encoding='utf-8') as f:
-                body = f.read().replace('\r\n', '\n').replace('\n', '\r').encode('mac_roman', 'replace')
-            src = None
-            import io
-            fobj = io.BytesIO(body); size = len(body); a.raw = True
-            a.type, a.creator = a.type or 'TEXT', a.creator or 'ttxt'
-        elif not a.raw:
-            with open(a.local, 'rb') as f:
-                head = f.read(4096)
-            conv = None
-            if HQX_MARK in head or a.local.lower().endswith('.hqx'):   # BinHex: decoded here, sent as MacBinary
-                with open(a.local, 'rb') as f:
-                    conv, nm = binhex_decode(f.read())
-                print(f'{a.local}: BinHex 4.0, "{nm}"', file=sys.stderr)
-            elif not macbinary_info(head[:128], size):
-                conv = native_forks(a.local)        # macOS: a resource fork or Finder info of its own
-                if conv:
-                    print(f'{a.local}: its resource fork and Finder info (macOS) go with it', file=sys.stderr)
-            if conv:
-                import io
-                src = None
-                fobj = io.BytesIO(conv)
-                size = len(conv)
-        with (open(src, 'rb') if src else fobj) as f:
-            mb = None if a.raw else macbinary_info(f.read(128), size)
-            if a.macbinary and not mb:
-                raise RuntimeError(f'{a.local} is not a MacBinary file')
-            path = a.path
-            target = path + (mb['name'] if mb else mac_name(a.local)) if path.endswith(':') else path
-            try:                                    # a folder of that name is there: say so before sending
-                there = r.info(target)
-            except RuntimeError:
-                there = {}
-            if there.get('kind') == 'folder':
-                raise RuntimeError(f'"{target}" is a folder, so the file cannot replace it: to put it inside, '
-                                   f'push to "{target}:"')
-            if mb:
-                kind = f'MacBinary: {mb["type"]}/{mb["creator"]}, data {mb["data"]}, resources {mb["rsrc"]}'
-                pr = Progress('push ' + target.split(':')[-1], size, quiet=a.quiet)
-                try:
-                    res = r.push(f, size, path, macbinary=True, force=a.force, mkdir=a.mkdir, progress=pr)
-                finally:
-                    pr.finish()
-            else:
-                t, c = TYPES.get(os.path.splitext(a.local)[1].lower(), ('????', '????'))
-                t, c = a.type or t, a.creator or c
-                if path.endswith(':'):
-                    path += mac_name(a.local)
-                kind = f'data fork, {t}/{c}'
-                pr = Progress('push ' + path.split(':')[-1], size, quiet=a.quiet)
-                try:
-                    res = r.push(f, size, path, ftype=t, creator=c, force=a.force, mkdir=a.mkdir, progress=pr)
-                finally:
-                    pr.finish()
-        dt = time.time() - t0
-        print(f'{res["path"]}: {size} bytes ({kind}) in {dt:.2f} s, {human(size / max(dt, 1e-3))}/s')
+        tmp = None if a.keep_archive else unar_unpack(a.local)
+        if tmp is None:
+            push_one(r, a, a.local, a.path)
+        else:
+            import copy, shutil
+            b = copy.copy(a)
+            b.mkdir = True
+            dest = a.path if a.path.endswith(':') else a.path + ':'
+            n = 0
+            try:
+                for root, dirs, files in os.walk(tmp):
+                    dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '__MACOSX')
+                    rel = os.path.relpath(root, tmp)
+                    folder = dest + ''.join(mac_name(x) + ':' for x in ([] if rel == '.' else rel.split(os.sep)))
+                    if rel != '.':
+                        try:
+                            r.mkdir(folder.rstrip(':'), True)   # empty folders too (MacMAME's Roms, Settings)
+                        except RuntimeError:
+                            pass                # there already
+                    for name in sorted(files):
+                        if name.startswith('.'):
+                            continue            # an AppleDouble ._ file goes with its file; .DS_Store
+                        push_one(r, b, os.path.join(root, name), folder)
+                        n += 1
+            finally:
+                shutil.move(tmp, tmp + '.sent')   # the unpacked copy, left in the system's temporary folder
+            print(f'{a.local}: {n} file{"s" if n != 1 else ""} unpacked with unar and sent into "{dest}"')
     elif a.cmd == 'mkdir':
         print(r.mkdir(a.path, a.parents))
     elif a.cmd == 'rm':
