@@ -7860,3 +7860,35 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      is 30 to 1,100 us, so its figures say nothing about the Pi's), whether the chip ever reports an underrun, and
      whether a file written to a floppy reads back whole. The owner's test: Initialize a floppy, copy a few hundred
      KB to it, eject, copy it back, compare, and send the `[PSMAC:IWM]   writing:` lines.
+
+154. **The SE's internal floppy on the other connector: the drive is asked which one (30 November 2026).** The
+   owner put a physical 800K drive on the SE's lower internal floppy connector and a disk in it: the drive's hub
+   turned as the disk went in and the Mac never saw it. The log (`fi.log`) showed only the Sony driver's look for a
+   disk, 20 IWM accesses every five seconds with the motor off, 153 at boot, no failed read and DskErr -1 throughout.
+   A tester's SE: its internal connector (J8, "the main floppy port") dead under Aurora68 while an external Floppy
+   Emu worked.
+   - *Why.* The SE has two internal floppy connectors and VIA1 port A bit 4 (vDriveSel) chooses between them while
+     the IWM enables its internal drive (ENABLE1); the external connector is the IWM's ENABLE2. The IIci ROM knows of
+     one internal drive and never drives the bit, so the board layer drives it (item 93), and drove it at 0, the
+     level at which MAME's `macse` connects its internal drive (`devsel_se_w`: `m_drive_select` 0 and devsel 1 is
+     `m_floppy[0]`; at 1 MAME connects nothing, so it does not model the second connector at all). On the owner's SE
+     0 talks to the empty connector: so there **0 is the upper connector and 1 the lower**, where a single-floppy SE
+     has its drive. Which logic-board reference (J8, J9) is which connector was not found in the sources at hand; the
+     tester's "J8, the main floppy port" fits the lower one.
+   - *What the board layer does now* (`se_drive_probe`, before the 68k's first instruction, after the clock chip's
+     probe): for each level of bit 4 it selects the drive's register 7 (CA2-CA0 = 111, SEL = PA5 = 0: /DRVIN, low
+     when a drive is attached; an empty connector leaves the IWM's SENSE input pulled high), register 6 (110, SEL =
+     0: SIDES, high for the double-sided drives every SE has inside, so that a line left floating cannot pass for a
+     drive by reading low) and register 8 (CA2-CA0 = 000, SEL = 1: /CSTIN, low with a disk in place), enables the internal drive (ENABLE1 and motor-on, which enables
+     the drive without starting its motor; LSTRB stays low, so no command reaches it) and reads the IWM's status
+     register five times (bit 7, the sense line; the majority counts). The level whose drive answers is driven from
+     then on whenever the ROM writes port A (`via_data`); with drives on both, the one with a disk, else the lower; with none,
+     0 as before. One line in the log: `[PSMAC:SE] floppy: internal drive on the lower connector (vDriveSel 1), the
+     only drive | level 0: no drive, level 1: a drive with a disk`. `mac.sedrive=0` or `=1` forces a level (`auto`,
+     the default, asks). The ROM's own view of bit 4 is untouched: while it has the bit as an input it still reads 0
+     (item 69), and the probe puts port A back to inputs before the 68k starts. The external drive is not involved
+     (ENABLE2 is never selected by the probe).
+   - *Checked:* the kernel builds; in MAME's SE (drive at level 0) the probe should find the drive at 0 and nothing at
+     1, and the boot goes on as before (see the run below). A drive on the other connector cannot be shown in MAME,
+     which has none there; the owner's SE is the test: the line should say the lower connector, and a disk put in
+     should mount.

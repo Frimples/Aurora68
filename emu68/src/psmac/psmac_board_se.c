@@ -270,9 +270,10 @@ static void asc_write(uint32_t off, uint8_t data)
 /* ---- the VIA: the same chip, two bits apart --------------------------------------------------
    Port A on the IIci: 7 SCC wait/request, 6 (unused), 5 floppy head select, 4 overlay, 3 sync
    modem, 2-0 unused. On the SE: 7 SCC wait/request, 6 screen buffer (1 = main), 5 head select,
-   4 floppy drive select (0 = internal), 3 unused, 2-0 speaker volume. Bit 6 is forced to 1 so the
-   SE scans out its main buffer whatever the ROM wrote. Bit 4 is forced to an output at 0, the
-   SE's internal drive: as its floppy driver starts, the ROM writes DDRA with bit 4 clear ($6F
+   4 floppy drive select (which of the two internal connectors), 3 unused, 2-0 speaker volume. Bit 6
+   is forced to 1 so the SE scans out its main buffer whatever the ROM wrote. Bit 4 is forced to an
+   output at the level of the connector the drive was found on (se_drive_probe, docs/08 item 154; it
+   was always 0 until 30 November 2026): as its floppy driver starts, the ROM writes DDRA with bit 4 clear ($6F
    reached the wire), and a pin the 6522 does not drive is left to the logic it feeds, a TTL input
    that floats high (MAME's 6522 presents it as 1); high selects the SE's second internal drive
    (vDriveSel), absent from nearly every SE, and the internal floppy was never seen (docs/08 item
@@ -283,12 +284,15 @@ static void asc_write(uint32_t off, uint8_t data)
    the IIci ROM would take for its RBV. The data-direction registers get the same bits set so
    the forced values are driven. */
 #define SE_VIA   0xEFE1FEu
+// The SE's internal floppy connector, chosen by port A bit 4 (docs/08 item 154): 0 or 1, decided before the 68k
+// starts by se_drive_probe (mac.sedrive=auto|0|1); 0 until then, as before
+static uint8_t se_drvsel, se_drvsel_opt = 2;        // the level driven; the option (2 = auto)
 static uint32_t via_data(uint32_t reg, uint32_t data)
 {
     switch (reg) {
     case 0: case 2: return data | PB6;                 /* ORB / DDRB (not on the Plus: H4 is an input there) */
     case 1: case 15:                                   /* ORA / ORA without handshake: the main screen; on the SE its internal drive */
-        return psmac_board_plus ? data | 0x40 : (data | 0x40) & ~0x10u;   /* (the Plus's and the 128K's PA4 is the overlay: the ROM's own) */
+        return psmac_board_plus ? data | 0x40 : ((data | 0x40) & ~0x10u) | (se_drvsel ? 0x10u : 0);   /* (the Plus's and the 128K's PA4 is the overlay: the ROM's own) */
     case 3: return data | (psmac_board_plus ? 0x40 : 0x50);   /* DDRA: those driven */
     default: return data;
     }
@@ -1974,6 +1978,84 @@ static void se_overlay_off(void)
     psmac_wire_write(SE_VIA + 15 * 0x200, 1, 0x48, 0);
     psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x58, 0);
 }
+/* Which internal floppy connector has the drive (docs/08 item 154). The SE has two internal floppy connectors, and
+   port A bit 4 (vDriveSel) chooses between them while the IWM enables the internal drive (ENABLE1); the IIci ROM
+   knows of one internal drive and leaves the bit alone, so the board layer drives it. Until 30 November 2026 it was
+   always 0, which is the connector MAME's macse models; on the owner's SE the drive sits on the lower connector and
+   was never seen with 0, so 0 is the upper one there and 1 the lower. Rather than trust either, the drive is asked:
+   with ENABLE1 and each level, the drive's sense line for register 7 (CA2-CA0 = 111, SEL = 0: /DRVIN, low when a
+   drive is attached; an empty connector leaves the line pulled high), register 6 (110, SEL = 0: SIDES, high for a
+   double-sided drive) and register 8 (000, SEL = 1: /CSTIN, low with a disk in place). A level whose drive answers
+   wins; if both answer, the one with a disk, else the lower; if none, 0 as before. Done once, before the 68k's first instruction, on the wire as the ROM would (IWM registers at
+   $DFE1FF + n*$200: 0-7 the phase lines CA0 CA1 CA2 LSTRB off/on, 8-9 motor off/on, 10 drive 1, 12-15 Q6/Q7 off/on);
+   LSTRB stays low, so no command reaches the drive and its motor does not turn. */
+#define SE_IWM 0xDFE1FFu
+static void iwm_touch(int n) { (void)psmac_wire_read(SE_IWM + ((uint32_t)n << 9), 1); }
+static void se_wait_us(uint32_t us)
+{
+    uint64_t t0 = asc_now(), d = asc_hz() / 1000000u * us;
+    while (asc_now() - t0 < d) {
+        __asm__ volatile("yield");
+    }
+}
+// the sense line of drive register reg (0-15) with port A bit 4 at level: 0 or 1, the majority of five reads
+static int se_drive_sense(int level, int reg)
+{
+    psmac_wire_write(SE_VIA + 15 * 0x200, 1, 0x48 | (level ? 0x10 : 0) | (reg & 8 ? 0x20 : 0), 0);   // PA6 main screen, PA3 main sound buffer, PA5 SEL
+    psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x78, 0);                                              // PA3-PA6 driven
+    iwm_touch(6);                                                                                   // LSTRB low
+    iwm_touch(reg & 1 ? 1 : 0);
+    iwm_touch(reg & 2 ? 3 : 2);
+    iwm_touch(reg & 4 ? 5 : 4);
+    iwm_touch(10);                                                                                  // ENABLE1: the internal drive
+    iwm_touch(9);                                                                                   // motor on: the drive enabled
+    iwm_touch(14);                                                                                  // Q7 low
+    se_wait_us(20);
+    int ones = 0;
+    for (int i = 0; i < 5; i++) {
+        ones += (psmac_wire_read(SE_IWM + (13u << 9), 1) & 0x80) ? 1 : 0;                         // Q6 high: the status register, bit 7 the sense line
+        se_wait_us(5);
+    }
+    return ones >= 3;
+}
+static const char *se_drive_where(int level) { return level ? "the lower connector" : "the upper connector"; }
+static void se_drive_probe(void)
+{
+    if (psmac_board_plus) {
+        return;                                     // PA4 is the overlay there
+    }
+    int present[2], disk[2];
+    for (int l = 0; l < 2; l++) {
+        // a drive: /DRVIN low and SIDES high (every SE internal drive is double-sided), which a sense line left
+        // floating by an empty connector cannot show both of
+        present[l] = !se_drive_sense(l, 7) && se_drive_sense(l, 6);
+        disk[l] = present[l] && !se_drive_sense(l, 8);
+    }
+    iwm_touch(8);                                   // motor off
+    iwm_touch(12);                                  // Q6 low
+    psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x00, 0);   // port A as the reset left it: inputs
+    int pick = 0;
+    const char *why;
+    if (se_drvsel_opt < 2) {
+        pick = se_drvsel_opt;
+        why = "chosen by mac.sedrive";
+    } else if (present[0] && present[1]) {
+        pick = disk[0] && !disk[1] ? 0 : 1;
+        why = "two drives: the one with a disk, else the lower";
+    } else if (present[1]) {
+        pick = 1;
+        why = "the only drive";
+    } else if (present[0]) {
+        why = "the only drive";
+    } else {
+        why = "no drive answered on either: 0, as before";
+    }
+    se_drvsel = (uint8_t)pick;
+    kprintf("[PSMAC:SE] floppy: internal drive on %s (vDriveSel %d), %s | level 0: %s%s, level 1: %s%s "
+            "(mac.sedrive=0|1 forces one)\n", se_drive_where(pick), pick, why,
+            present[0] ? "a drive" : "no drive", present[0] ? (disk[0] ? " with a disk" : ", no disk") : "",
+            present[1] ? "a drive" : "no drive", present[1] ? (disk[1] ? " with a disk" : ", no disk") : "");
+}
 void psmac_se_start(void)
 {
     if (!psmac_board_se || psmac_board_solo) {
@@ -1999,6 +2081,7 @@ void psmac_se_start(void)
     psmac_scsidev_bus(&se_scsi_wire, 0);
     scsi_probe();
     rtc_probe();
+    se_drive_probe();
     spd_service();                                /* the 400K drive's speed for tracks 0-15, before the 68k starts (on the 128K and 512K) */
     __asm__ volatile("dmb ish" ::: "memory");
     se_ready = 1;
@@ -2072,6 +2155,7 @@ void psmac_se_options(const char *args)
     }
     if ((tok = find_token(args, "mac.pram8a="))) { tok += 11; if (tok[0] == 'k') xp.keep = 1; }
     if ((tok = find_token(args, "mac.sepram="))) { tok += 11; if (tok[0] == 'c') xp.chip_off = 1; }
+    if ((tok = find_token(args, "mac.sedrive="))) { tok += 12; se_drvsel_opt = tok[0] == '0' ? 0 : tok[0] == '1' ? 1 : 2; }   /* the SE's internal floppy connector (se_drive_probe) */
     if ((tok = find_token(args, "mac.sepa4="))) { tok += 10; se_pa4_sim = tok[0] == '1'; }   /* the testbed: port A bit 4 read as 1 while an input (the IIci with parity) */
     if ((tok = find_token(args, "mac.rtcsim="))) { tok += 11; if (tok[0] == 'd') xp.sim_dead = 1; }   /* the testbed: the clock chip read as one that never answers */
     if ((tok = find_token(args, "mac.selinefault="))) {   /* the testbed: N (stuck high), N,M (N follows M) or N&M (joined, 0 wins) on the wire to the SE's RAM */
