@@ -2173,6 +2173,25 @@ static void iwm_report(void)
                     w_wait_max / 1000, w_wait_max % 1000 / 100, psmac_errand_name((int)w_errand));
         }
         __builtin_memcpy(&wl, &iwm_w, sizeof wl);
+        // the same since the start, in every report once anything was written, so that a log saved minutes after a
+        // failed write still has it (a 64 KB log holds about a minute and a half of reports)
+        static uint32_t all_work_max, all_gap_max, all_wait_max, all_errand;
+        if (w_work_max > all_work_max) {
+            all_work_max = w_work_max;
+            all_gap_max = w_gap_max;
+            all_wait_max = w_wait_max;
+            all_errand = w_errand;
+        }
+        if (iwm_w.bytes) {
+            kprintf("[PSMAC:IWM]   writes since the start: %u bytes in %u runs (%u with a late byte or an underrun), "
+                    "%u polls found an underrun, %u unpolled, %u after a poll that said full | the work of a byte: "
+                    "14.8-20 us %u, 20-32 %u, over 32 %u; the longest %u.%u us (gap %u.%u us), its longest wait for the "
+                    "service core %u.%u us behind %s\n",
+                    iwm_w.bytes, iwm_w.runs, iwm_w.runs_bad, iwm_w.underrun, iwm_w.unpolled, iwm_w.ignored,
+                    iwm_w.hist[3], iwm_w.hist[4], iwm_w.hist[5], all_work_max / 1000, all_work_max % 1000 / 100,
+                    all_gap_max / 1000, all_gap_max % 1000 / 100, all_wait_max / 1000, all_wait_max % 1000 / 100,
+                    psmac_errand_name((int)all_errand));
+        }
     }
     /* the driver's own count of failed reads and writes (SonyVars+250, raised at $4086D36C before each retry)
        and its last error (DskErr, $142: the IIci driver writes it only when a call fails) */
