@@ -15,11 +15,17 @@
 // bytes of a register lie in address order, lowest first, so a long the 68k reads holds them byte-swapped, which
 // in_le32 swaps back. One virtqueue of VBLK_QMAX entries, the split ring of section 2.7, little-endian as well
 // (VIRTIO_F_VERSION_1). Features: VERSION_1, SEG_MAX (126 segments a request), INDIRECT_DESC, and RO for an image
-// that may not be written. Requests: IN, OUT, FLUSH (nothing to do: the card's cache writes back on its own, as
-// for the SCSI disk's SYNCHRONIZE CACHE) and GET_ID; anything else is answered UNSUPP. The work is done at once on
-// the write of QueueNotify, on the 68k's core: Linux waits for the interrupt, which is pending when the write
-// returns. The interrupt is slot $B's line in the RBV's slot register (psmac_board_se.c own_slot_irq), Linux's
-// IRQ_NUBUS_B (58).
+// that may not be written, TOPOLOGY (an optimal I/O size, for Linux's readahead, below). Requests: IN, OUT, FLUSH
+// (nothing to do: the card's cache writes back on its own, as for the SCSI disk's SYNCHRONIZE CACHE) and GET_ID;
+// anything else is answered UNSUPP. The work is done at once on the write of QueueNotify, on the 68k's core: Linux
+// waits for the interrupt, which is pending when the write returns. The interrupt is slot $B's line in the RBV's slot
+// register (psmac_board_se.c own_slot_irq), Linux's IRQ_NUBUS_B (58).
+//
+// Readahead. Linux marks a virtio disk rotational, and for a rotational disk with no optimal I/O size it takes the
+// largest request (BLK_DEF_MAX_SECTORS_CAP, 4 MiB, as the device sets no limit of its own) for that size and reads
+// ahead twice it, 8 MiB (blk_apply_bdi_limits). A buffered read of 16 MiB moved 55 MB from the image, in requests of
+// up to 3 MB. VIRTIO_BLK_F_TOPOLOGY's opt_io_size of 128 KiB brings the window to 256 KiB; requests themselves stay as
+// large as Linux makes them, which costs nothing here (one trap a request).
 //
 // Slot $B is free on every board Linux starts on: 9 is the Pi's card, $A the HDMI card, $C the video card, $D the
 // A/UX network card (or the PC card), $E the Apple II card. A IIci has no slot $B, so nothing else ever looks
@@ -41,11 +47,13 @@
 #define VBLK_SLOT_BIT (1u << (0xB - 9))         // its bit in the RBV's slot registers (bit 0 is slot 9)
 #define VBLK_QMAX 256u
 #define VBLK_SEG_MAX 126u
+#define VBLK_OPT_IO 256u                        // the optimal I/O size, 512-byte blocks: 128 KiB, so Linux reads ahead 256 KiB
 #define VBLK_VENDOR 0x38364141u                 // "AA68" in address order: a vendor number of Aurora68's own
 
 // virtio feature bits
 #define F_RO 5u
 #define F_SEG_MAX 2u
+#define F_TOPOLOGY 10u
 #define F_INDIRECT 28u
 #define F_VERSION_1 32u
 
@@ -170,7 +178,7 @@ static uint32_t dev_features(uint32_t sel)
         return 1u << (F_VERSION_1 - 32);
     }
     if (sel == 0) {
-        return 1u << F_SEG_MAX | 1u << F_INDIRECT | (vb.ro ? 1u << F_RO : 0);
+        return 1u << F_SEG_MAX | 1u << F_TOPOLOGY | 1u << F_INDIRECT | (vb.ro ? 1u << F_RO : 0);
     }
     return 0;
 }
@@ -185,6 +193,8 @@ static uint32_t reg_read(uint32_t off)
         case 0x04: return (uint32_t)(vb.secs >> 32);
         case 0x08: return 0;                                 // size_max (not offered)
         case 0x0c: return VBLK_SEG_MAX;                      // seg_max
+        case 0x18: return 8u << 16;                          // physical_block_exp 0, alignment_offset 0, min_io_size 4 KiB
+        case 0x1c: return VBLK_OPT_IO;                       // opt_io_size (see "Readahead" above)
         default: return 0;
         }
     }

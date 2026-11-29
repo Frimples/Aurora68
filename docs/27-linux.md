@@ -393,13 +393,29 @@ fsync (busybox's `dd` has no `iflag=direct`; times from `/proc/uptime`):
 QEMU's times are the 68k's own work more than the disk's (the JIT at 4 to 5 MIPS under TCG copies every byte from the
 page cache to `dd`), so they say less about the Pi than the ratio does: about 9 times for reads and 5 for writes here.
 One thing the trace (`mac.vblktrace=N`, the first N requests in the log) showed: the buffered read of the block device
-moved 55 MB from the image for 16 MiB asked, in requests that grew to 3 MB of one physically contiguous buffer
-(Linux's readahead of large folios, with no size limit offered by the device); the SCSI disk, whose requests the
-driver caps, read what was asked. Reads with `iflag=direct`, as the owner measures, have no readahead, and files read
-through ext4 keep the 128 KiB window; if it shows on the Pi, `VIRTIO_BLK_F_SIZE_MAX` would cap the requests. Afterwards on the host `e2fsck -fn` found the
+moved 55 MB from the image for 16 MiB asked, in requests that grew to 3 MB; the SCSI disk read what was asked. The
+cause (`block/blk-settings.c`, `blk_apply_bdi_limits`): `virtio_blk` marks its disk rotational, and a rotational disk
+with no optimal I/O size gets its largest request as that size (4 MiB, `BLK_DEF_MAX_SECTORS_CAP`, as the device set no
+limit) and twice it as readahead: `read_ahead_kb` 8192. The device now offers `VIRTIO_BLK_F_TOPOLOGY` with an
+`opt_io_size` of 128 KiB (and `min_io_size` 4 KiB), which makes the window 256 KiB; requests stay as large as Linux
+makes them, which costs nothing here. Measured again with a reader of our own for `O_DIRECT` (busybox's `dd` has no
+`iflag=direct`) and the device's sector count from `/sys/block/vda/stat`:
+
+| 16 MiB from `/dev/vda`, QEMU | before (`read_ahead_kb` 8192) | after (256, `optimal_io_size` 131072) |
+|---|---|---|
+| buffered, caches dropped | 5.87 s, 64,528 sectors from the device | 5.46 s, 33,552 sectors |
+| `O_DIRECT`, 64 KiB reads | 1.26 s (13.4 MB/s), 33,800 sectors | 1.09 s (15.4 MB/s), 33,800 sectors |
+
+(the 55 MB above came from the heartbeat's counters, taken a few seconds apart around the `dd`; here the kernel's own
+count around each read. 33,800 for 32,768 asked includes the script's own reads.) Afterwards on the host `e2fsck -fn` found the
 file system clean and a 2,000-line file written under Linux had the same MD5 sum on both sides. The native SCSI tests
 (`tools/scsidev_test.c`) check the new image calls (find, read, write, refusal past the end) and that a hidden image's
 ID goes unanswered (370 checks on the SE run). Mac OS on the solo board, without `mac.linux=`: the Finder at 25.1 s as before, no `[VBLK]` line.
+
+**A/UX after the MMU change** (the MAME SE full stack, `runse.sh 960 ... mac.mmu=full`, a fresh copy of the A/UX disk,
+the same run as the divide-by-zero check of docs/23 section 24): A/UX's Finder, the Mac environment's `Finder is
+running` at 122.7 s (130.8 s before), the last screen the same as before the change, and the fault counters alike: 4,751
+bus errors delivered against 4,751, no double bus fault, no configuration refused.
 
 **The image's locale.** Over SSH from the owner's Mac, perl (apt's scripts) warned "Setting locale failed" at every
 package: macOS's ssh sends the client's `LANG` (an `en_AU.UTF-8` one), which Debian's sshd accepts (`AcceptEnv LANG
