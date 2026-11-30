@@ -8238,3 +8238,15 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    needed for the floppy to work: the report still prints the counters of the driver the SE never runs (the
    delay routine, the SCC's RR3 pair) and a gap count between polls that this item shows to be mostly the
    pause between sectors.
+168. **A 400K disk on a Floppy Emu: format and read, no write (30 November 2026).** A tester with release 0.20: on
+   real 800K disks both reading and writing worked; with a 400K image on a Floppy Emu, Initialize and reading
+   worked and copying a file onto it ended in the Finder's "an error of type -3". Their log: 812,500 bytes written
+   in 121 runs, none late; 1,358 address fields and 1,072 data fields read, all whole; the driver's last error
+   -50 (paramErr), seven retries. Not the timing, then. -50 is not a disk's error and the floppy driver never
+   returns -3. Of the five places the IWM driver sets -50, the read/write call's is at $4086CF86: the request's
+   block (dCtlPosition / 512) against 800 blocks, or 1,600 when the drive's record says two-sided (+$12), so the
+   driver was asked for a block it takes to be past the disk's end; the others are Control and Status calls. Which
+   it was is not in the log, so the kernel now keeps the driver's state when DskErr turns to an error from -2 to
+   -63 (and once at the first -65, which shows the records are read right): the drive, the request's offset and
+   block, and both drive records (track, write-protect, disk in place, installed, two-sided, MFM; SonyVars at $134,
+   the records at +$4A and +$8C by the driver's table at $4086D3D0). Branch `floppy-400k`.
