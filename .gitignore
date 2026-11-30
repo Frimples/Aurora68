@@ -165,3 +165,8 @@ mac/build/iwm_w_block.h
 mac/build/iwm_write_test
 mac/build/iwm_fd_block.h
 mac/build/iwm_fields_test
+# intermediates of Aurora68 PC's build (mac/a68pc), and the tests built on request (make -C mac FontWidth, DisposeTest)
+mac/build/FontWidth.bin
+mac/build/fontwidth.bin.raw
+mac/build/DisposeTest.bin
+mac/build/disptest.bin.raw
