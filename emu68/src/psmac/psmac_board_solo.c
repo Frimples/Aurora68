@@ -46,6 +46,7 @@ int64_t psmac_sh_flen(int64_t fd);
 int     psmac_sh_available(void);
 const char *psmac_option(const char *key);
 int psmac_se_rbv_irq(void);
+void psmac_linux_scc(int channel_a, uint8_t c);  /* psmac_linux.c: what is sent, a line at a time into the log */
 
 static inline uint64_t cnt_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0":"=r"(v)); return v; }
 static inline uint64_t cnt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(v)); return v; }
@@ -415,7 +416,8 @@ static void scc_write(uint32_t off, uint8_t d)
 {
     int ch = (off & 2) ? 1 : 0;
     scc.writes++;
-    if (off & 4) {                              /* data: sent nowhere, at once */
+    if (off & 4) {                              /* data: sent nowhere, at once (and into the log for Linux's console, psmac_linux.c) */
+        psmac_linux_scc(ch, d);
         scc.txbusy[ch] = 1;
         scc.txt[ch] = scc_now();
         if (scc.wr[ch][1] & 0x02)
@@ -669,6 +671,7 @@ void psmac_solo_report(void)
     /* every disk, and how often each ID was selected: a second disk the Mac never shows (the user's
        RiptideFix.img, 19 November) was invisible here when only disk 0 was counted (psmac_scsidev.c's lines) */
     psmac_scsidev_report();
+    { extern void psmac_vblk_report(void); psmac_vblk_report(); }   /* Linux's virtio disk (psmac_vblk.c) */
     kprintf("[PSMAC:SOLO]   SCC: %u writes, %u interrupts, pending %02x; A (modem) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR9 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x | B (printer) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x\n",
             scc.writes, scc.irqs, scc.ip, scc.wr[1][1], scc.wr[1][3], scc.wr[1][4], scc.wr[1][5], scc.wr[1][9], scc.wr[1][10], scc.wr[1][11], scc.wr[1][12], scc.wr[1][14], scc.wr[1][15],
             scc.wr[0][1], scc.wr[0][3], scc.wr[0][4], scc.wr[0][5], scc.wr[0][10], scc.wr[0][11], scc.wr[0][12], scc.wr[0][14], scc.wr[0][15]);

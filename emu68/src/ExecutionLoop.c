@@ -184,6 +184,17 @@ static inline int psmac_unit_space_ok(const struct M68KTranslationUnit *u)
 #define PSMAC_SPACE_OK(u) psmac_unit_space_ok(u)
 #else
 #define PSMAC_SPACE_OK(u) 1
+#define PSMAC_CORE0_IN(w, a, b) do { } while (0)
+#define PSMAC_CORE0_OUT() do { } while (0)
+#endif
+#ifdef PSMAC
+#define PSMAC_SP_ENTRY() do { psmac_spwatch.loop_sp = psmac_read_sp(); } while (0)
+#define PSMAC_SP_CHECK() do { uint64_t sp_ = psmac_read_sp(); \
+        if (unlikely(sp_ != psmac_spwatch.loop_sp)) { M68K_SaveContext(ctx); psmac_sp_mismatch(1, sp_, 0, 0, ctx->PC); \
+            M68K_LoadContext(ctx); } } while (0)
+#else
+#define PSMAC_SP_ENTRY() do { } while (0)
+#define PSMAC_SP_CHECK() do { } while (0)
 #endif
 
 static uint32_t* LRU_FindBlock(struct LRU *lru, uint32_t address)
@@ -732,6 +743,7 @@ void JITLoop()
     struct M68KState *ctx = getCTX();
     struct List *cache = ICache;
     struct LRU* lru = &LRU;
+    PSMAC_SP_ENTRY();
 
     while(1)
     {
@@ -754,7 +766,9 @@ void JITLoop()
             uint32_t copyPC = ctx->PC;
 
             /* Get the code. This never fails */
+            PSMAC_CORE0_IN("the translator", copyPC, 0);
             unit = M68K_GetTranslationUnit((void*)(uintptr_t)copyPC);
+            PSMAC_CORE0_OUT();
 
 #if EMU68_USE_LRU
             LRU_InsertBlock(lru, unit);
@@ -768,6 +782,7 @@ void JITLoop()
 
         /* Call the code */
         ARMCode();
+        PSMAC_SP_CHECK();
 
         /* Check if any interrupts are pending, modify PC and stack if necessary */
         if (unlikely(ctx->INT64 != 0))
@@ -788,6 +803,7 @@ void JITLoopWithCRC32()
 {
     struct M68KState *ctx = getCTX();
     struct List *cache = ICache;
+    PSMAC_SP_ENTRY();
 
     while(1)
     {
@@ -811,10 +827,31 @@ void JITLoopWithCRC32()
 
         /* If unit was not found or was destroyed by VerifyUnit, translate it now */
         if (unlikely(node == NULL)) {
+            PSMAC_CORE0_IN("the translator", (uint32_t)(uintptr_t)ctx->PC, 1);
             node = M68K_GetTranslationUnit((uint16_t *)(uintptr_t)ctx->PC);
+            PSMAC_CORE0_OUT();
         }
 
         ARMCode = node->mt_ARMEntryPoint;
+#ifdef PSMAC
+        /* the entry must be the start of the unit's code (psmac_mmufault.c, the missing call frame: docs/27 section 13);
+           the soft flush's tag in the top byte is left to SYSValidateUnit */
+        if (unlikely((((uintptr_t)ARMCode ^ (uintptr_t)&node->mt_ARMCode[0]) & 0x00ffffeffffffffful) != 0))
+        {
+            extern void psmac_bad_entry(void *unit, void *entry, uint32_t pc);
+            psmac_bad_entry(node, (void *)ARMCode, (uint32_t)PC);
+            ARMCode = node->mt_ARMEntryPoint;
+        }
+        {   /* mac.frametest=N (psmac_fpu.c): the block entered once after its FPU call, without its frame */
+            extern uint32_t psmac_frametest_pc; extern uint64_t psmac_frametest_arm;
+            if (unlikely(psmac_frametest_pc != 0) && psmac_frametest_pc == (uint32_t)PC) {
+                psmac_frametest_pc = 0;
+                kprintf("[PSMAC] mac.frametest: the block for %08x entered at %llx, after its FPU call\n", (uint32_t)PC,
+                        (unsigned long long)psmac_frametest_arm);
+                ARMCode = (void *)(uintptr_t)psmac_frametest_arm;
+            }
+        }
+#endif
 
         M68K_LoadContext(ctx);
 
@@ -838,6 +875,7 @@ void JITLoopWithCRC32()
 
         /* Call the code */
         ARMCode();
+        PSMAC_SP_CHECK();
 
         /* Check if any interrupts are pending, modify PC and stack if necessary */
         if (unlikely(ctx->INT64 != 0))

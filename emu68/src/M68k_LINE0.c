@@ -3038,19 +3038,23 @@ static uint32_t EMIT_MOVES_full(struct TranslatorContext *ctx, uint16_t opcode)
         EMIT(ctx, mov_reg(0, ea));
     else
         EMIT(ctx, mov_immed_u16(0, 0, 0));
-    EMIT(ctx,
-        mov_reg(3, sr),
-        mov_immed_u16(1, opcode2, 0),
-        movk_immed_u16(1, opcode, 1),
-        add64_immed(2, 31, 0),
-        mov_immed_u16(4, 2 * (ext_count + 1), 0),
-        mov64_immed_u16(5, u.u16[3], 0),
-        movk64_immed_u16(5, u.u16[2], 1),
-        movk64_immed_u16(5, u.u16[1], 2),
-        movk64_immed_u16(5, u.u16[0], 3),
-        blr(5),
-        str64_offset(31, 0, ret * 8)
-    );
+    EMIT(ctx, mov_reg(3, sr));
+    {   void psmac_emit_frame_mark(struct TranslatorContext *ctx), psmac_emit_frame_check(struct TranslatorContext *ctx);
+        psmac_emit_frame_mark(ctx);               /* uses x2, after the address and sr are in x0 and x3 (psmac_mmufault.c) */
+        EMIT(ctx,
+            mov_immed_u16(1, opcode2, 0),
+            movk_immed_u16(1, opcode, 1),
+            add64_immed(2, 31, 0),
+            mov_immed_u16(4, 2 * (ext_count + 1), 0),
+            mov64_immed_u16(5, u.u16[3], 0),
+            movk64_immed_u16(5, u.u16[2], 1),
+            movk64_immed_u16(5, u.u16[1], 2),
+            movk64_immed_u16(5, u.u16[0], 3),
+            blr(5)
+        );
+        psmac_emit_frame_check(ctx);
+    }
+    EMIT(ctx, str64_offset(31, 0, ret * 8));
     for (int i = 2; i < 30; i += 2)
         EMIT(ctx, ldp64(31, i, i + 1, i * 8));
     EMIT(ctx,

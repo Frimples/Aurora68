@@ -884,8 +884,18 @@ extern struct psmac_hguard psmac_hguard;
 extern int psmac_mmu_full;
 int psmac_mmu_translating(void);
 uint32_t psmac_mmu_helper_fault(uint64_t *regs, uint32_t sr, uint32_t pc);
+/* mac.frametest=N (testbed, docs/27 section 13): at the Nth call the return address into the block (the part after the
+   call) and the block's 68k address are kept; the JIT loop (ExecutionLoop.c) then enters that block once at that point,
+   without its call frame, as the owner's SE once did, so that psmac_frame_lost's recovery can be seen to work */
+uint32_t psmac_frametest_n, psmac_frametest_pc;
+uint64_t psmac_frametest_arm;
 uint32_t psmac_fpu_exec(uint64_t *regs, uint32_t sr)
 {
+    if (__builtin_expect(psmac_frametest_n != 0, 0) && --psmac_frametest_n == 0) {
+        uint64_t entry = regs[12];
+        psmac_frametest_arm = (uint64_t)(uintptr_t)__builtin_return_address(0);
+        psmac_frametest_pc = *(volatile uint32_t *)(uintptr_t)((entry & ~0x0000001000000000ull) - 128u + 20u);   /* mt_M68kAddress; the offsets are asserted in psmac_mmufault.c */
+    }
     if (__builtin_expect(!psmac_mmu_full, 1) || !psmac_mmu_translating())
         return fpu_exec(regs, sr);
     static uint64_t saved_regs[31];
@@ -1019,6 +1029,9 @@ void psmac_fpu_init(void)
     const char *o = psmac_option("mac.fpu");
     psmac_fpu_reset();
     psmac_fpu_exact = !(o && o[0] == 'd');
+    {   const char *t = psmac_option("mac.frametest");
+        if (t) { uint32_t n = 0; while (*t >= '0' && *t <= '9') n = n * 10 + (uint32_t)(*t++ - '0'); psmac_frametest_n = n; }
+    }
     if (o && (o[0] == 'n' || (o[0] == 'o' && o[1] == 'f')))        /* mac.fpu=none: psmac_bus.c says so (issue #28) */
         return;
     kprintf("[PSMAC] FPU: %s\n", psmac_fpu_exact ? "exact, a 68882 in extended precision (mac.fpu=exact)"

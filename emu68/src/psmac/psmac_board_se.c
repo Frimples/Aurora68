@@ -115,7 +115,8 @@ static int slot_line(void) { return slot_storm == 2 || ((psmac_slot_irq_state() 
 int psmac_solo_scsi_irq(void);
 unsigned psmac_etalk_slot_irq(void);         /* psmac_etalk.c: the A/UX network card's bit of the slot register, while its DP8390 asks */
 unsigned psmac_display_slot_irq(void);       /* psmac_display.c: the HDMI screen's card's bit ($A), while its VBL is pending (docs/26) */
-static unsigned own_slot_irq(void) { return psmac_etalk_slot_irq() | psmac_display_slot_irq(); }   /* the cards on slots of their own */
+unsigned psmac_vblk_slot_irq(void);          /* psmac_vblk.c: Linux's virtio disk's bit ($B), while a finished request waits to be acknowledged */
+static unsigned own_slot_irq(void) { return psmac_etalk_slot_irq() | psmac_display_slot_irq() | psmac_vblk_slot_irq(); }   /* the cards on slots of their own */
 static void rbv_recalc(void)
 {
     uint8_t ifr = rbv_ifr & 0x7f;
@@ -1686,6 +1687,7 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
         }
         if (write) {
             if (psmac_board_plus) data = psmac_plus_scc_write(ch, data & 0xff);   /* the register pointer followed, WR15's DCD enable kept off (the Plus's mouse) */
+            if (ch & 4) { extern void psmac_linux_scc(int, uint8_t); psmac_linux_scc(ch == 6, (uint8_t)data); }   /* the data registers into the log too (psmac_linux.c) */
             trace("SCC", 1, addr, 0xBFFFF9u + ch, size, data & 0xff); psmac_wire_write(0xBFFFF9u + ch, 1, data & 0xff, posted);
             if (ch < 4) { scc_ctl_t[ch >> 1] = 0; scc_ctl_ptr[ch >> 1] = 1; }   // the next control read may be another register's
             if (psmac_board_plus) psmac_plus_scc_written();
@@ -3027,6 +3029,7 @@ void psmac_se_report(void)
             rows_sent, se_lines_bad ? " (an address line failed its test at the start)" : "", verify_rows, verify_rows_bad, verify_words_bad, verify_on ? "" : "; check stopped: reads in doubt", blind_rows, frames_marked, local_reads, local_writes, rbv_ifr, rbv_ier, rbv_regs[0x12],
             xp.serve ? "not answering, the board layer answers" : "answering", xp.reads, xp.reads_ff, xp.writes);
     if (scsi_empty || psmac_scsidev_configured()) psmac_scsidev_report();   /* the empty bus answered here, the virtual SCSI devices */
+    { extern void psmac_vblk_report(void); psmac_vblk_report(); }   /* Linux's virtio disk (psmac_vblk.c) */
     psmac_adb_report();
     if (psmac_board_plus) {
         psmac_plus_report();

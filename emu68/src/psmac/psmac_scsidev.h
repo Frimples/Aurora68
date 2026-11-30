@@ -40,6 +40,11 @@ int psmac_scsidev_local(void);                 /* reads and pseudo-DMA answered 
 int psmac_scsidev_configured(void);            /* any virtual device */
 int psmac_scsidev_cd_id(void);                 /* the (first) CD-ROM drive's ID, or -1 */
 
+/* ---- Linux's virtio disk (psmac_vblk.c, core 0) ---- */
+void psmac_scsidev_hide(const char *name);     /* the disk image name is not a SCSI target (Linux reaches it as a virtio disk) */
+int psmac_scsidev_disk_find(const char *name, uint64_t *bytes, int *writable);   /* its ID (name empty: the lowest disk's), or -1 */
+int psmac_scsidev_disk_rw(int id, int write, uint64_t sec, uint32_t n, uint8_t *buf);   /* 1 done */
+
 /* ---- the card (psmac_card.c, core 3) ---- */
 /* the i-th device that wants a file from the card: its name, and whether it may be written; 0 past the last */
 const char *psmac_scsidev_card_want(int i, int *writable);

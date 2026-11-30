@@ -73,6 +73,14 @@ void psmac_screen_size(uint32_t *w, uint32_t *h)
 }
 /* the HDMI screen's size when it is a screen of its own (the SE board): mac.screen (0: the VideoCore's) */
 void psmac_hdmi_size(uint32_t *w, uint32_t *h) { *w = screen_w; *h = screen_h; }
+/* Linux started directly with its console on the HDMI screen (psmac_linux.c, docs/27 section 12): the solo board's
+   card has that screen only; the SE board's when mac.linuxscreen=hdmi */
+const char *psmac_option(const char *key);
+static int linux_on_hdmi(void)
+{
+    const char *sc = psmac_option("mac.linuxscreen");
+    return psmac_option("mac.linux") && (psmac_board_solo || (sc && sc[0] == 'h'));
+}
 static volatile int transport_up, transport_dead, service_running;
 static volatile int svc_phase; /* 0 idle, 1 writing req, 2 reading reply, 3 heartbeat */
 static volatile uint32_t svc_op, svc_addr;
@@ -118,6 +126,7 @@ static void scsi_trace(int op, uint32_t addr, uint32_t wdata, uint32_t rdata)
     else { kprintf("[SCSI] W %08x <- %02x (reg %u) PC %08x\n", addr, wdata & 0xff, (addr >> 4) & 7, __m68k_state ? BE32((uint32_t)(uintptr_t)__m68k_state->PC) : 0); last_addr = 0xffffffffu; }
 }
 
+static volatile int hb_printing;             /* the service core is in the heartbeat's block (log_putc's second ring) */
 static inline int on_service_core(void) { uint64_t id; __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(id)); return (id & 3) == 2; }
 static inline uint64_t cnt_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0":"=r"(v)); return v; }
 static inline uint64_t cnt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(v)); return v; }
@@ -359,6 +368,14 @@ static void psmac_read_options(void)
         else if (!strncmp(tok, "boot", 4)) con_mode = 1;
         else if (strncmp(tok, "splash", 6)) kprintf("[PSMAC] mac.console=%.8s not understood: splash, boot or hdmi (the splash it is)\n", tok);
     }
+    /* Linux on the HDMI screen (mac.linux= with mac.linuxscreen=hdmi, docs/27 section 12): the SE board's second screen
+       is needed whatever mac.hdmi= or mac.console=hdmi said, and the log shows on HDMI until Linux's screen comes up */
+    if (linux_on_hdmi() && psmac_hdmi_mode != 1) {
+        kprintf("[PSMAC] mac.linuxscreen=hdmi: HDMI becomes Linux's screen (mac.hdmi=%s set aside); the log shows there until then\n",
+                psmac_hdmi_mode == 2 ? "log" : "mirror");
+        psmac_hdmi_mode = 1;
+        con_mode = 1;
+    }
     { extern void psmac_console_mode(int); psmac_console_mode(psmac_hdmi_mode == 2 ? 2 : con_mode); }   /* psmac_display.c, "the splash" */
     if ((tok = find_token(args, "mac.dbfslow="))) { tok += 12; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); psmac_dbf_slow = n > 8 ? 8 : n; }
     if ((tok = find_token(args, "mac.pcwatch="))) { tok += 12; uint32_t a = 0; while (1) { char c = *tok; uint32_t d; if (c >= '0' && c <= '9') d = c - '0'; else if (c >= 'a' && c <= 'f') d = c - 'a' + 10; else if (c >= 'A' && c <= 'F') d = c - 'A' + 10; else if (c == 'x' || c == 'X') { tok++; continue; } else break; a = a * 16 + d; tok++; } pcwatch = a; }
@@ -436,6 +453,10 @@ static void psmac_read_options(void)
         extern void psmac_alice_input_click(uint32_t, const int *, int); psmac_alice_input_click(secs, pts, n);
     }
     if ((tok = find_token(args, "mac.inputadb="))) { tok += 13; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_adb(uint32_t, int); psmac_alice_input_adb(n, tok[0] == ',' && tok[1] == 'm'); }
+    if ((tok = find_token(args, "mac.inputtype="))) {   /* mac.inputtype=SECONDS,WORD: WORD and Return typed (alice_psmac.c, docs/27) */
+        tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0');
+        extern void psmac_alice_input_type(uint32_t, const char *); psmac_alice_input_type(n, *tok == ',' ? tok + 1 : "");
+    }
     if ((tok = find_token(args, "mac.inputdrag="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_drag(uint32_t); psmac_alice_input_drag(n); }
     if ((tok = find_token(args, "mac.inputmods="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_mods(uint32_t); psmac_alice_input_mods(n); }
     if ((tok = find_token(args, "mac.inputedge="))) { tok += 14; uint32_t n = 0; while (*tok >= '0' && *tok <= '9') n = n * 10 + (*tok++ - '0'); extern void psmac_alice_input_edge(uint32_t); psmac_alice_input_edge(n); }
@@ -918,6 +939,7 @@ void psmac_service_core(void)
         if (cnt_now() > next_hb && !psmac_se_iwm_writing() && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
             psmac_errand(PSMAC_ERR_HEARTBEAT);
             svc_phase = 3;
+            hb_printing = 1;
             kprintf("[PSMAC] heartbeat: %u bus xfers (+%u, %u berr), last %08x, ipl %d%s | via %u scc %u scsi %u asc %u swim %u rbv %u fb %u other %u | PC %08x SR %04x\n", xfer_count, xfer_count - hb_last, bus_errors, last_addr, last_ipl, transport_none ? " (solo)" : transport_dead ? " TRANSPORT DEAD" : "",
                 dev_cnt[0], dev_cnt[1], dev_cnt[2], dev_cnt[3], dev_cnt[4], dev_cnt[5], dev_cnt[6], dev_cnt[7],
                 __m68k_state ? BE32((uint32_t)(uintptr_t)__m68k_state->PC) : 0, __m68k_state ? BE16(__m68k_state->SR) : 0);
@@ -946,6 +968,35 @@ void psmac_service_core(void)
                                     insn == insn_last && m->INT64 ? ": asserted, and no instruction run: the 68k was not woken" : "");
                         idle_last = idle;
                     }
+                    {   /* core 0 when the 68k ran nothing (docs/27 section 11): stopped for good, or in which handler */
+                        uint64_t now0 = cnt_now(), f0 = cnt_frq();
+                        if (psmac_core0.stopped) {
+                            kprintf("[PSMAC]   *** STOPPED %u s ago, the 68k runs no more: %s\n",
+                                    (uint32_t)((now0 - psmac_core0.stopped_at) / f0), psmac_core0.fatal);
+                        } else if (insn == insn_last) {
+                            const char *w = psmac_core0.what;
+                            if (w) {
+                                kprintf("[PSMAC]   core 0 has been in %s for %u ms (%llx, %llx)\n", w,
+                                        (uint32_t)((now0 - psmac_core0.since) * 1000u / f0),
+                                        (unsigned long long)psmac_core0.a, (unsigned long long)psmac_core0.b);
+                            } else {
+                                kprintf("[PSMAC]   core 0 is in none of the places marked (the abort handler, the translator): "
+                                        "in translated code, or in a loop of its own\n");
+                            }
+                        }
+                    }
+                    {   uint32_t lost, rec; psmac_frame_stats(&lost, &rec);
+                        extern uint32_t psmac_bad_entry_count(void); uint32_t be = psmac_bad_entry_count();
+                        if (lost || be)
+                            kprintf("[PSMAC]   blocks' call frames missing after a C helper: %u (%u recovered); units with a wrong entry: %u\n",
+                                    lost, rec, be);
+                    }
+                    if (psmac_spwatch.first_kind)
+                        kprintf("[PSMAC]   core 0's stack moved: %u times after a block, %u in the abort paths; the first (kind %u): "
+                                "sp %llx against the loop's %llx, ARM %llx, x30 %llx, 68k PC %08x\n", psmac_spwatch.loop_bad,
+                                psmac_spwatch.abort_bad, psmac_spwatch.first_kind, (unsigned long long)psmac_spwatch.first_sp,
+                                (unsigned long long)psmac_spwatch.first_loop_sp, (unsigned long long)psmac_spwatch.first_elr,
+                                (unsigned long long)psmac_spwatch.first_x30, psmac_spwatch.first_pc);
                     { extern void psmac_mmu_full_stats(void); psmac_mmu_full_stats(); }
                     jit_steady = miss - miss_last < 50 && insn - insn_last > 50000000u;   /* running, not loading */
                     insn_last = insn; miss_last = miss;
@@ -1031,6 +1082,23 @@ void psmac_service_core(void)
                 kprintf("[PSMAC]   interrupts taken: level 1 %u, 2 %u, 4 %u, other %u; taken again at once %u; nested %u bytes deep%s",
                         w->taken[1], w->taken[2], w->taken[4], w->taken[3] + w->taken[5] + w->taken[6] + w->taken[7], w->again, w->deepest, w->deepest ? "" : "\n");
                 if (w->deepest) kprintf(" (at PC %08x)\n", w->deepest_pc);
+                {   /* a 68k that runs with its mask at 7 and took nothing for 5 s while a level waits (29 November 2026,
+                       docs/27 section 11: Linux idle in the testbed, in ktime_get and the timer code with SR $2700): the
+                       PC trail once a run of such beats, so that the loop is in the log */
+                    static uint64_t dr_insn; static int dr_said;
+                    uint64_t in = __m68k_state ? __m68k_state->INSN_COUNT : 0;
+                    uint32_t all = 0; for (int k = 1; k < 8; k++) all += w->taken[k];
+                    int masked = __m68k_state && ((BE16(__m68k_state->SR) >> 8) & 7) == 7;
+                    if (__m68k_state && in - dr_insn > 1000000u && !all && masked && __m68k_state->INT64) {
+                        if (!dr_said) {
+                            dr_said = 1;
+                            kprintf("[PSMAC] the 68k runs with its interrupt mask at 7 and took no interrupt in 5 s, level %u waiting: "
+                                    "PC trail follows\n", __m68k_state->INTF.IPL);
+                            pcring_dump();
+                        }
+                    } else if (all) dr_said = 0;
+                    dr_insn = in;
+                }
                 for (int k = 0; k < 8; k++) w->taken[k] = 0;
                 w->again = 0; w->deepest = 0;
             }
@@ -1060,6 +1128,11 @@ void psmac_service_core(void)
             }
             if (xfer_count == hb_last && !stall_dumped) { stall_dumped = 1; pcring_dump(); }
             { static uint32_t hb_n; if (++hb_n == pctrail_at) pcring_dump();
+              {   /* mac.fataltest=N (testbed): at the Nth heartbeat a made-up fatal record, to check the report and aurora68.log */
+                  static int ft = -1;
+                  if (ft < 0) { const char *o = psmac_option("mac.fataltest"); ft = 0; if (o) while (*o >= '0' && *o <= '9') ft = ft * 10 + (*o++ - '0'); }
+                  if (ft && hb_n == (uint32_t)ft) psmac_fatal("[PSMAC] mac.fataltest: a made-up fatal record at heartbeat %u\n", hb_n);
+              }
               if (ramdump_at && (hb_n == ramdump_at || (ramdump_every && hb_n > ramdump_at && (!ramdump_last || hb_n <= ramdump_last) && (hb_n - ramdump_at) % ramdump_every == 0))) {
                   uint32_t len = ramdump_mb << 20; if (len > ram_size) len = ram_size;
                   char pth[176]; int j = 0;               /* a '#' in PATH becomes the beat's number: one file per dump */
@@ -1079,6 +1152,7 @@ void psmac_service_core(void)
             psmac_mbox_heartbeat();
             if (no_declrom) kprintf("[PSMAC] *** NO DECLARATION ROM in the container: slot 9 is empty (no Pi screen, PiDisk or input) ***\n");
             hb_last = xfer_count; next_hb = cnt_now() + hb_period;
+            hb_printing = 0;
             psmac_errand(PSMAC_ERR_LOOP);
         }
         if (psmac_utrace.dump) {
@@ -1206,6 +1280,7 @@ uint32_t psmac_io_read(uint32_t addr, int size)
 {
     struct psmac_reply r;
     { extern int psmac_etalk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v = 0; if (addr >= 0xF0000000u && psmac_etalk_access(addr, size, 0, 0, &v)) return v; }   /* the A/UX network card (psmac_etalk.c) */
+    { extern int psmac_vblk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v = 0; if ((addr >> 24) == 0xFBu && psmac_vblk_access(addr, size, 0, 0, &v)) return v; }   /* Linux's virtio disk (psmac_vblk.c) */
     if (psmac_board_se) { uint32_t v = 0; if (psmac_se_access(addr, size, 0, 0, &v, 0)) return v; }
     xfer(PSMAC_OP_READ, size, 0, addr, 0, &r);
     return rbv_merge_read(addr, size, r.data);
@@ -1213,6 +1288,7 @@ uint32_t psmac_io_read(uint32_t addr, int size)
 void psmac_io_write(uint32_t addr, int size, uint32_t data, int posted)
 {
     { extern int psmac_etalk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v; if (addr >= 0xF0000000u && psmac_etalk_access(addr, size, 1, data, &v)) return; }
+    { extern int psmac_vblk_access(uint32_t, int, int, uint32_t, uint32_t *); uint32_t v; if ((addr >> 24) == 0xFBu && psmac_vblk_access(addr, size, 1, data, &v)) return; }
     if (psmac_board_se) { uint32_t v; if (psmac_se_access(addr, size, 1, data, &v, posted)) return; }
     rbv_snoop_write(addr, size, data);
     xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);
@@ -1919,6 +1995,16 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
         /* Without mac.screen= the screen is the size the firmware's HDMI mode gave its frame buffer
            (config.txt's hdmi_mode, or hdmi_cvt), so that config.txt alone chooses it; outside the sizes
            the kernel takes, 1024 x 768 */
+        /* Linux on the HDMI screen without mac.screen=: half the HDMI mode's size when that is 1920 wide or more, which
+           the firmware scales back up to the whole monitor (as it does mac.hdmi=mirror's 512 x 342): a console of
+           readable letters, and a quarter of the bytes for Linux to draw at each scroll (docs/27 section 12) */
+        if (!screen_w && linux_on_hdmi() && fb_width >= 1920 && fb_width / 2 >= PSMB_SCREEN_MIN_W &&
+            fb_height / 2 >= PSMB_SCREEN_MIN_H && fb_height <= 2 * PSMB_SCREEN_MAX_H) {
+            screen_w = fb_width / 2;
+            screen_h = fb_height / 2;
+            kprintf("[PSMAC] screen: %ux%u for Linux, half the firmware's HDMI mode %ux%u (mac.screen= chooses another)\n",
+                    screen_w, screen_h, fb_width, fb_height);
+        }
         if (!screen_w) {
             if (fb_width >= PSMB_SCREEN_MIN_W && fb_width <= PSMB_SCREEN_MAX_W && fb_height >= PSMB_SCREEN_MIN_H && fb_height <= PSMB_SCREEN_MAX_H) {
                 screen_w = fb_width; screen_h = fb_height;
@@ -2175,6 +2261,7 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
             psmac_display_layout(se_card, two); }
     }
     { extern void psmac_recovery_phase1(void); psmac_recovery_phase1(); }   /* Aurora68 Setup and Recovery: asked for, or three starts without the Finder? */
+    { extern void psmac_linux_read(void); psmac_linux_read(); }         /* mac.linux=: the kernel's files into the Mac's RAM, while core 0 has the card (psmac_linux.c) */
     psmac_mbox_init(win_phys, ram_phys, ram_size);
     { extern void psmac_videocard_init(void); if (vid_size) psmac_videocard_init(); }   /* its ROM and block, once the screens are known */
     { extern void psmac_etalk_init(void); psmac_etalk_init(); }                         /* mac.auxnet=: the A/UX network card's ROM and chip (psmac_etalk.c) */
@@ -2196,6 +2283,7 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
     memcpy((void *)(KERNEL_ALIAS + ram_phys), romk, 8);
     arm_flush_cache(KERNEL_ALIAS + ram_phys, 4096);
     arm_flush_cache(KERNEL_ALIAS + rom_phys, PSMAC_ROM_SIZE);
+    { extern void psmac_linux_place(void); psmac_linux_place(); }       /* mac.linux=: Linux's vectors there instead (psmac_linux.c, docs/27) */
 
     globals.zorro_disable = true;
     {
@@ -2411,9 +2499,16 @@ void psmac_console_putc(uint8_t c);     /* psmac_display.c: the same text on the
 static uint8_t log_early[PSMB_LOG_SIZE];
 static uint32_t log_head;
 static volatile uint8_t *log_win;            /* the window's struct psmb_log, once attached */
+/* The same text without the heartbeat's reports (29 November 2026, docs/27 section 11): the heartbeat writes some 7 KB
+   every 5 s, so the ring above holds under a minute, and a line said once (a double bus fault, an exception core 0 could
+   not handle, a driver's complaint) was gone from aurora68.log before anyone saved it. This ring keeps everything else
+   from the start, its last 64 KiB; psmac_card.c writes it into aurora68.log ahead of the ring's tail. */
+static uint8_t ev_ring[PSMB_LOG_SIZE];
+static uint32_t ev_head;
 static void log_putc(uint8_t c)
 {
     if (c == '\r') return;
+    if (!(hb_printing && on_service_core())) ev_ring[ev_head++ % PSMB_LOG_SIZE] = c;
     volatile uint8_t *w = log_win;
     if (!w) { log_early[log_head++ % PSMB_LOG_SIZE] = c; return; }
     w[PSMB_OFF_LOGDATA - PSMB_OFF_LOG + log_head % PSMB_LOG_SIZE] = c;
@@ -2435,6 +2530,52 @@ void psmac_log_attach(uint8_t *win)
     log_win = w;
 }
 /* psmac_card.c (aurora68.log): the ring's bytes, oldest first, at most max; returns how many */
+struct psmac_core0 psmac_core0;
+struct psmac_spwatch psmac_spwatch;
+/* core 0: the stack pointer differs from the JIT loop's (psmac.h); the first case kept, every one counted, the first
+   eight said at once (core 0, in the JIT loop or the abort handler: kprintf only) */
+void psmac_sp_mismatch(int kind, uint64_t sp, uint64_t elr, uint64_t x30, uint32_t pc)
+{
+    uint32_t n = kind == 1 ? ++psmac_spwatch.loop_bad : ++psmac_spwatch.abort_bad;
+    if (!psmac_spwatch.first_kind) {
+        psmac_spwatch.first_sp = sp; psmac_spwatch.first_loop_sp = psmac_spwatch.loop_sp; psmac_spwatch.first_elr = elr;
+        psmac_spwatch.first_x30 = x30; psmac_spwatch.first_pc = pc; psmac_spwatch.first_kind = (uint32_t)kind;
+    }
+    if (n <= 8)
+        kprintf("[PSMAC] core 0's stack pointer %llx is not the JIT loop's %llx (%s, #%u): ARM %llx, x30 %llx, 68k PC %08x\n",
+                (unsigned long long)sp, (unsigned long long)psmac_spwatch.loop_sp,
+                kind == 1 ? "after a block" : kind == 2 ? "a bus error's return into the loop" : "a unit validated again",
+                n, (unsigned long long)elr, (unsigned long long)x30, pc);
+}
+static uint32_t fatal_n;
+static void fatal_putc(void *d, char c)
+{
+    (void)d;
+    if (c != '\n' && fatal_n < sizeof psmac_core0.fatal - 1) psmac_core0.fatal[fatal_n++] = c;
+}
+void psmac_fatal(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vkprintf(fmt, ap);
+    va_end(ap);
+    if (!psmac_core0.stopped) {                  /* the first one: what came after may be its consequence */
+        va_start(ap, fmt);
+        fatal_n = 0;
+        vkprintf_pc(fatal_putc, 0, fmt, ap);
+        psmac_core0.fatal[fatal_n] = 0;
+        va_end(ap);
+        psmac_core0.stopped_at = cnt_now();
+        __atomic_store_n(&psmac_core0.stopped, 1, __ATOMIC_RELEASE);
+    }
+}
+uint32_t psmac_log_events_copy(uint8_t *out, uint32_t max)
+{
+    uint32_t head = __atomic_load_n(&ev_head, __ATOMIC_ACQUIRE), n = head < PSMB_LOG_SIZE ? head : PSMB_LOG_SIZE;
+    if (n > max) n = max;
+    for (uint32_t i = head - n, k = 0; i != head; i++, k++) out[k] = ev_ring[i % PSMB_LOG_SIZE];
+    return n;
+}
 uint32_t psmac_log_copy(uint8_t *out, uint32_t max)
 {
     uint32_t head = __atomic_load_n(&log_head, __ATOMIC_ACQUIRE), n = head < PSMB_LOG_SIZE ? head : PSMB_LOG_SIZE;

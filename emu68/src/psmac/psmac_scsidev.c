@@ -147,6 +147,13 @@ int psmac_scsidev_id_taken(int id) { return id >= 0 && id < NID && dev[id].cfg; 
 int psmac_scsidev_configured(void) { for (int i = 0; i < NID; i++) if (dev[i].cfg) return 1; return 0; }
 int psmac_scsidev_cd_id(void) { for (int i = 0; i < NID; i++) if (dev[i].cfg && dev[i].type == PSMAC_SCSI_TYPE_CDROM) return i; return -1; }
 
+/* Linux's virtio disk (psmac_vblk.c): the image it serves is not answered as a SCSI target as well, so that Linux has
+   one way to it only (two devices of one ext4 file system, both writable, would be one fsck or mount away from harm) */
+static char hide_name[128];
+static int seq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static int hidden(int i) { return hide_name[0] && dev[i].name[0] && seq(dev[i].name, hide_name); }
+void psmac_scsidev_hide(const char *name) { scopy(hide_name, name, sizeof hide_name); }
+
 /* one NAME[:ID] word; the ID is the digits after the last ':' */
 static void parse_word(const char *w, unsigned len, int type, int def_id)
 {
@@ -317,12 +324,40 @@ static int store_io(struct sdev *d, int write, uint64_t sec, uint32_t n, uint8_t
     return write ? psmac_sh_write(d->fd, buf, n * 512u) : psmac_sh_read(d->fd, buf, n * 512u);
 }
 
+/* Linux's virtio disk (psmac_vblk.c, core 0): the hard disk holding image name (the lowest ID's when name is empty), once
+   the card has looked for it: its ID, size and whether it may be written, or -1 */
+int psmac_scsidev_disk_find(const char *name, uint64_t *bytes, int *writable)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        int waiting = 0;
+        for (int i = 0; i < NID; i++) {
+            struct sdev *d = &dev[i];
+            if (d->type != PSMAC_SCSI_TYPE_DISK || !d->name[0] || (name && name[0] && !seq(d->name, name))) continue;
+            if (__atomic_load_n(&d->present, __ATOMIC_ACQUIRE)) { *bytes = d->bytes; *writable = d->writable; return i; }
+            if (__atomic_load_n(&d->waiting, __ATOMIC_ACQUIRE)) waiting = 1;
+        }
+        if (!waiting || pass) break;
+        psmac_card_scan_wait();                 /* the card's first look, as a selection waits for it */
+    }
+    return -1;
+}
+/* n sectors from sec of that disk into buf (or from buf): 1 done, 0 not */
+int psmac_scsidev_disk_rw(int id, int write, uint64_t sec, uint32_t n, uint8_t *buf)
+{
+    if (id < 0 || id >= NID) return 0;
+    struct sdev *d = &dev[id];
+    if (!d->present || (write && !d->writable) || sec + n > d->bytes / 512u) return 0;
+    if (d->ram && psmac_card_need(d->ram + sec * 512u, n * 512u)) return 0;   /* an image in memory still coming in from the card */
+    return store_io(d, write, sec, n, buf) != 0;
+}
+
 /* ==== the 5380 and the target behind it ======================================================= */
 enum { PH_DATAOUT = 0, PH_DATAIN = 1, PH_CMD = 2, PH_STATUS = 3, PH_MSGOUT = 6, PH_MSGIN = 7, PH_FREE = 8 };
 enum { DOUT_STORE, DOUT_MODESEL6, DOUT_MODESEL10, DOUT_FORMAT, DOUT_REASSIGN, DOUT_DISCARD };
 static struct {
     uint8_t odr, icr, mr, tcr, ser;
     int dma, irq, busy_err, aip;
+    int latched;                                /* Linux's last byte of a DMA receive read from the input register (below) */
 } n;
 static struct {
     int phase, req;
@@ -821,12 +856,29 @@ static void try_select(void)
     for (int i = 0; i < 7; i++) if (n.odr & (1u << i)) sel_seen[i]++;
     first_wait();
     for (int i = 0; i < 7; i++) {
-        if (!(n.odr & (1u << i)) || !__atomic_load_n(&dev[i].present, __ATOMIC_ACQUIRE) || dev[i].disabled) continue;
+        if (!(n.odr & (1u << i)) || !__atomic_load_n(&dev[i].present, __ATOMIC_ACQUIRE) || dev[i].disabled || hidden(i)) continue;
         connect(i);
         return;
     }
 }
 static int phase_match(void) { return t.phase != PH_FREE && (n.tcr & 7) == (t.phase & 7); }
+/* The last byte of a DMA receive, as Linux's NCR5380 driver takes it (28 November 2026, docs/27): with FLAG_DMA_FIXUP it
+   moves one byte fewer through the pseudo-DMA window, waits for DRQ, then for REQ to go false, reads the byte from the
+   input data register and leaves DMA mode. On the chip, in DMA receive mode a REQ of the matching input phase is
+   answered with ACK at once (the byte latched, DRQ up), so the target has dropped REQ; leaving DMA mode drops ACK and
+   the byte is done. Until then this model kept REQ up and Linux gave up with "PDMA fixup: !REQ timeout" and polled every
+   byte from then on. Only while Linux is started (mac.linux=): Mac OS and A/UX were never seen to look at REQ there,
+   and A/UX's disk is one of these devices on the owner's SE, which this cannot be tried against here. */
+#ifdef PSMAC_SCSIDEV_HOST
+static int psmac_linux_wanted(void) { return 0; }    /* the native test (tools/scsidev_test.c) is Mac OS's and A/UX's use */
+#else
+extern int psmac_linux_wanted(void);
+#endif
+static int dma_latched(void)
+{
+    return n.dma && t.req && phase_match() && (t.phase == PH_DATAIN || t.phase == PH_STATUS || t.phase == PH_MSGIN) &&
+           psmac_linux_wanted();
+}
 uint32_t psmac_scsidev_read(uint32_t reg)
 {
     switch (reg & 7) {
@@ -838,7 +890,7 @@ uint32_t psmac_scsidev_read(uint32_t reg)
         uint32_t v = 0;
         if (n.icr & 0x80) v |= 0x80;
         if (t.phase != PH_FREE || (n.icr & 0x08)) v |= 0x40;
-        if (t.req) v |= 0x20;
+        if (t.req && !dma_latched()) v |= 0x20;
         if (t.phase != PH_FREE) v |= (uint32_t)(t.phase & 7) << 2;
         if (n.icr & 0x04) v |= 0x02;
         return v; }
@@ -851,7 +903,7 @@ uint32_t psmac_scsidev_read(uint32_t reg)
         if (n.icr & 0x02) v |= 0x02;
         if (n.icr & 0x10) v |= 0x01;
         return v; }
-    case 6: return cur_data();
+    case 6: if (dma_latched()) n.latched = 1; return cur_data();
     default: n.irq = 0; n.busy_err = 0; return 0;
     }
 }
@@ -869,7 +921,10 @@ void psmac_scsidev_write(uint32_t reg, uint8_t d)
         if (ack && !was_ack && !n.dma) ack_byte();
         if (!ack && was_ack && !n.dma) advance();
         break; }
-    case 2: n.mr = d; if (d & 0x01) n.aip = 1; if (!(d & 0x02)) n.dma = 0; break;   /* arbitration: the bus is free at once */
+    case 2:
+        if (!(d & 0x02) && n.latched && dma_latched()) { ack_byte(); advance(); }   /* ACK dropped: the latched byte is done */
+        n.latched = 0;
+        n.mr = d; if (d & 0x01) n.aip = 1; if (!(d & 0x02)) n.dma = 0; break;   /* arbitration: the bus is free at once */
     case 3: n.tcr = d & 0x0f; break;
     case 4: n.ser = d; break;
     case 5: if (n.mr & 0x02) n.dma = 1; break;  /* start DMA send */
@@ -910,6 +965,7 @@ uint8_t psmac_scsidev_pdma_read(void)
 {
     if (!n.dma) { uint8_t v = cur_data(); outside_dma(0, v); return v; }
     if (!(t.req && (t.phase == PH_DATAIN || t.phase == PH_STATUS || t.phase == PH_MSGIN))) { underflow(0); return 0xff; }
+    n.latched = 0;
     uint8_t v = cur_data(); ack_byte(); advance(); return v;
 }
 void psmac_scsidev_pdma_write(uint8_t d)
@@ -942,7 +998,7 @@ void psmac_scsidev_bus_empty(int empty)
 static int virtual_target(void)
 {
     for (int i = 0; i < 7; i++)
-        if ((n.odr & (1u << i)) && (dev[i].present || dev[i].waiting) && !dev[i].disabled) return i;
+        if ((n.odr & (1u << i)) && (dev[i].present || dev[i].waiting) && !dev[i].disabled && !hidden(i)) return i;
     return -1;
 }
 /* the registers as the Mac writes them, without anything happening: the real chip does the work */
@@ -1041,7 +1097,7 @@ void psmac_scsidev_report(void)
         struct sdev *d = &dev[i];
         if (!d->present && !d->cfg) continue;
         kprintf("[SCSI]   ID %d %s %s%s: %u selections, %u commands (%u not supported), %u sectors read, %u written, %u-byte blocks%s%s\n", i, kind(d), d->name[0] ? d->name : "(no CD)",
-                d->disabled ? " (OFF: a real device has this ID)" : "", d->sel, d->cmds, d->unknown, d->reads, d->writes, d->bsize,
+                d->disabled ? " (OFF: a real device has this ID)" : hidden(i) ? " (Linux's virtio disk: not a SCSI target)" : "", d->sel, d->cmds, d->unknown, d->reads, d->writes, d->bsize,
                 d->type == PSMAC_SCSI_TYPE_CDROM ? (d->medium ? ", CD in" : ", no CD") : "", d->waiting ? ", waiting for the card" : "");
     }
     static uint32_t shown;

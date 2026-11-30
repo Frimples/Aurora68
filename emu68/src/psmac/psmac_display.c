@@ -81,6 +81,7 @@ static uint32_t vc_pitch, vc_w, vc_h, vc_bpp = 32;
 static int vc_swap;                          /* write the bytes R,G,B,x rather than B,G,R,x (see vc_byte_order) */
 extern uint32_t psmac_vc_pixel_order;        /* support_rpi.c: the firmware's answer to "get pixel order" */
 extern int psmac_bootarg_val(const char *key, char *out, unsigned max);   /* alice_net.c */
+extern const char *psmac_option(const char *key);                  /* psmac_bus.c */
 static void vc_byte_order(void);   /* the VideoCore buffer's depth: 32 asked for, 16 if that is what came back */
 extern uint32_t psmac_vc_alpha;              /* support_rpi.c: the answer to "set alpha mode" */
 extern int psmac_vc_query(uint32_t out[8]);
@@ -975,6 +976,8 @@ static void display_aux(int on)
 void psmac_display_handoff(void)
 {
     static int said;
+    extern int psmac_linux_wanted(void);
+    if (psmac_linux_wanted()) return;          /* Linux (docs/27): its screen's mode stays where psmac_display_linux put it */
     display_aux(1);
     if (said || nscr < 2) return;
     volatile struct psmb_display *d = scr[1].disp;
@@ -1013,6 +1016,77 @@ int psmac_display_info(int i, uint32_t *w, uint32_t *h, uint32_t *depth, uint32_
     int mi = mode_index(d->depth);
     if (!(d->flags & PSMB_DISP_ENABLED) || mi < 0) return 0;
     *w = d->width; *h = d->height; *depth = d->depth; *base = d->mode_base[mi];
+    return 1;
+}
+
+/* Linux started directly (mac.linux=, psmac_linux.c, docs/27): no Mac OS driver opens the card, so the kernel switches
+   a screen on as the driver would, at one bit on the SE's screen and at sixteen on an HDMI screen (mac.linuxdepth=
+   another), with the Linux console's sixteen colours in the table for the indexed depths. want_hdmi picks the HDMI screen where there are two (the SE board's
+   slot $A card); on the other boards the card's one screen is the HDMI screen. 0 if there is no such screen. */
+int psmac_display_linux(int want_hdmi, uint32_t *w, uint32_t *h, uint32_t *depth, uint32_t *rowbytes, uint32_t *base)
+{
+    static const uint8_t con_r[16] = { 0x00, 0xaa, 0x00, 0xaa, 0x00, 0xaa, 0x00, 0xaa, 0x55, 0xff, 0x55, 0xff, 0x55, 0xff, 0x55, 0xff };
+    static const uint8_t con_g[16] = { 0x00, 0x00, 0xaa, 0x55, 0x00, 0x00, 0xaa, 0xaa, 0x55, 0x55, 0xff, 0xff, 0x55, 0x55, 0xff, 0xff };
+    static const uint8_t con_b[16] = { 0x00, 0x00, 0x00, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, 0x55, 0x55, 0x55, 0x55, 0xff, 0xff, 0xff, 0xff };
+    int i = (want_hdmi && nscr == 2) ? 1 : 0;
+    if (nscr < 1 || !scr[i].disp) return 0;
+    if (want_hdmi && nscr < 2 && se_card) return 0;           /* the SE card without its HDMI screen (mac.hdmi=log or mirror) */
+    struct screen *s = &scr[i];
+    volatile struct psmb_display *d = s->disp;
+    // The depth: 16 bits on a colour screen unless mac.linuxdepth= asks for another (docs/27 section 12). Linux's
+    // macfb has no palette routine for this card ("Generic NuBus"), so at 8 bits only the console's sixteen colours
+    // preset below are right; at 16 and 32 bits it draws true colour and needs none (logo included).
+    uint32_t want = 16;
+    const char *ld = psmac_option("mac.linuxdepth");
+    if (ld) {
+        want = 0;
+        for (const char *q = ld; *q >= '0' && *q <= '9'; q++) {
+            want = want * 10 + (uint32_t)(*q - '0');
+        }
+    }
+    uint32_t dep = 1;
+    if (!s->one_bit) {
+        static const uint32_t order[4] = { 16, 8, 32, 1 };
+        int wi = mode_index(want);
+        if (wi > 0 && d->mode_base[wi] && d->mode_rowbytes[wi] * d->height <= mode_limit(s, wi)) {
+            dep = want;
+        } else {
+            for (int k = 0; k < 4; k++) {
+                int oi = mode_index(order[k]);
+                if (d->mode_base[oi] && d->mode_rowbytes[oi] * d->height <= mode_limit(s, oi)) {
+                    dep = order[k];
+                    break;
+                }
+            }
+            if (ld) {
+                kprintf("[LINUX] mac.linuxdepth=%u: no such mode on this screen, %u bits instead\n", want, dep);
+            }
+        }
+    }
+    int mi = mode_index(dep);
+    if (mi < 0 || !d->mode_base[mi]) return 0;
+    d->depth = dep;
+    d->rowbytes = d->mode_rowbytes[mi];
+    if (dep == 1) {
+        d->clut[0] = 0xffffffu;                               /* the Mac's one-bit order, which is Linux's MONO01: 1 is black */
+        d->clut[1] = 0;
+    } else if (dep <= 8) {
+        for (int k = 0; k < 256; k++) {
+            uint32_t g = (uint32_t)k;
+            d->clut[k] = k < 16 ? (uint32_t)con_r[k] << 16 | (uint32_t)con_g[k] << 8 | con_b[k] : g << 16 | g << 8 | g;
+        }
+    }
+    uint8_t *f = (uint8_t *)mode_frame(s, mi);
+    uint32_t n = d->rowbytes * d->height;
+    for (uint32_t k = 0; k + 8 <= n; k += 8) {
+        *(uint64_t *)(f + k) = 0;
+    }
+    d->vbl_enable = 0;
+    d->clut_seq++;
+    __asm__ volatile("dmb ish" ::: "memory");
+    d->flags = PSMB_DISP_ENABLED;
+    __asm__ volatile("dmb ish" ::: "memory");
+    *w = d->width; *h = d->height; *depth = dep; *rowbytes = d->rowbytes; *base = d->mode_base[mi];
     return 1;
 }
 

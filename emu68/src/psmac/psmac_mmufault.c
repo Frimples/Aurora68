@@ -42,6 +42,7 @@
 #include "cache.h"
 #include "psmac.h"
 #include "globals.h"
+#include "config.h"
 
 extern int psmac_mmu_full;
 int psmac_mmu_translating(void);
@@ -201,6 +202,37 @@ uint32_t psmac_mmu_fetch_fault(uint32_t pc, uint32_t addr, uint64_t *regs, uint3
    is the register file the C side reads and writes, as for the exact FPU and the PMMU instructions) and the
    SR in w3; the new SR comes back into the condition codes' register, the PC is the handler's, and the block
    ends there. */
+/* The frame of a block's call into C (29 November 2026, docs/27 section 13). A block calls a C helper (the exact FPU,
+   the PMMU and MOVES instructions, a fetch fault) with every AArch64 register saved in 256 bytes of stack, and after the
+   call takes them all back from there. On the owner's SE the part after the call once ran without the part before it,
+   at the JIT loop's level: the registers came back from the loop's and M68K_StartEmu's frames (the 68k's state as pairs
+   of 32-bit fields in 64-bit registers), the stack pointer ended 256 bytes up, and the next exception's frame went to an
+   A7 with garbage in its upper half. The block now marks the frame's free last slot before the call and checks the mark
+   after it; a missing mark is a BRK, which psmac_frame_lost logs and, when it can, recovers from before anything is
+   loaded from the wrong place. */
+#define PSMAC_FRAME_MARK_LO 0x6841u
+#define PSMAC_FRAME_MARK_HI 0x68a0u
+void psmac_emit_frame_mark(struct TranslatorContext *ctx)
+{
+    EMIT(ctx,
+        mov_immed_u16(2, PSMAC_FRAME_MARK_LO, 0),
+        movk_immed_u16(2, PSMAC_FRAME_MARK_HI, 1),
+        str_offset(31, 2, 248)
+    );
+}
+/* right after the blr: x0 is the helper's result, x1 and x2 come back from the frame later */
+void psmac_emit_frame_check(struct TranslatorContext *ctx)
+{
+    EMIT(ctx,
+        ldr_offset(31, 1, 248),
+        mov_immed_u16(2, PSMAC_FRAME_MARK_LO, 0),
+        movk_immed_u16(2, PSMAC_FRAME_MARK_HI, 1),
+        cmp_reg(1, 2, LSL, 0),
+        b_cc(A64_CC_EQ, 2),
+        brk(PSMAC_FRAME_BRK)
+    );
+}
+
 static void emit_fetch_fault(struct TranslatorContext *ctx, uint32_t pc, uint32_t addr)
 {
     union { uint64_t u64; uint16_t u16[4]; } u;
@@ -211,6 +243,7 @@ static void emit_fetch_fault(struct TranslatorContext *ctx, uint32_t pc, uint32_
     for (int i = 2; i < 30; i += 2)
         EMIT(ctx, stp64(31, i, i + 1, i * 8));
     EMIT(ctx, str64_offset(31, 30, 240), mov_reg(3, sr));
+    psmac_emit_frame_mark(ctx);                 /* uses x2, after sr is in x3 */
     EMIT_LoadImmediate(ctx, 0, pc);
     EMIT_LoadImmediate(ctx, 1, addr);
     EMIT(ctx,
@@ -219,9 +252,10 @@ static void emit_fetch_fault(struct TranslatorContext *ctx, uint32_t pc, uint32_
         movk64_immed_u16(4, u.u16[2], 1),
         movk64_immed_u16(4, u.u16[1], 2),
         movk64_immed_u16(4, u.u16[0], 3),
-        blr(4),
-        str64_offset(31, 0, sr * 8)
+        blr(4)
     );
+    psmac_emit_frame_check(ctx);
+    EMIT(ctx, str64_offset(31, 0, sr * 8));
     for (int i = 2; i < 30; i += 2)
         EMIT(ctx, ldp64(31, i, i + 1, i * 8));
     EMIT(ctx,
@@ -497,7 +531,7 @@ static uint32_t deliver_from_save_area(uint64_t *regs, const struct bframe *b, c
     if (!push_frame(ssp, b, &f, &vec, &ssw)) {
         /* a 68030 halts (double bus fault); until 26 November 2026 the instruction was tried again for ever */
         not_delivered++;
-        kprintf("[PSMAC:MMU] double bus fault: the %s bus error of the instruction at %08x (%08x) could not be stacked at %08x "
+        psmac_fatal("[PSMAC:MMU] double bus fault: the %s bus error of the instruction at %08x (%08x) could not be stacked at %08x "
                 "(SR %04x, VBR %08x): the 68030 halts\n", how, b->pc, b->addr, ssp, b->sr, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);
         psmac_mmu_debug_walk(ssp - 8, 5);
@@ -633,6 +667,7 @@ int psmac_mmu_cur_view(void);
    reset. Here core 0 stops running the 68k; the heartbeat goes on, and its JIT line stays at zero. */
 static void psmac_mmu_halt(void)
 {
+    if (!psmac_core0.stopped) psmac_fatal("[PSMAC:MMU] the 68030 is halted (a double bus fault)\n");
     for (uint32_t n = 0; ; n++) {
         if ((n & 0xffff) == 0)
             kprintf("[PSMAC:MMU] the 68030 is halted (double bus fault); restart the machine\n");
@@ -709,7 +744,7 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
         /* the frame of an exception, or its vector, on a page the tables refuse: a 68030 halts (a double bus fault) */
         psmac_views.guard = 0;
         uint32_t a7; __asm__ volatile("mov %w0, w29" : "=r"(a7));
-        kprintf("[PSMAC:MMU] double bus fault: %s %08x refused (MMUSR %04x) while an exception's frame was pushed or its vector "
+        psmac_fatal("[PSMAC:MMU] double bus fault: %s %08x refused (MMUSR %04x) while an exception's frame was pushed or its vector "
                 "read (SR %04x, A7 %08x, VBR %08x): the 68030 halts\n", write ? "write" : "read", la, mmusr, sr_int,
                 a7, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);
@@ -754,7 +789,7 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
            went on with those values, used one as a pointer, and core 0 died in the abort handler with the console lock
            held, so the log stopped mid-line (docs/23 section 15). Halting keeps the heartbeat and the diagnostics. */
         not_delivered++;
-        kprintf("[PSMAC:MMU] double bus fault: %s %08x by the instruction at %08x refused (MMUSR %04x), and its bus error's frame "
+        psmac_fatal("[PSMAC:MMU] double bus fault: %s %08x by the instruction at %08x refused (MMUSR %04x), and its bus error's frame "
                 "could not be stacked at %08x (SR %04x, VBR %08x): the 68030 halts\n", write ? "write" : "read", la, e->pc, mmusr,
                 ssp, sr_int, __m68k_state->VBR);
         void psmac_mmu_debug_walk(uint32_t la, int fc);
@@ -786,6 +821,10 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
     psmac_view_for(SR_S);                       /* the handler runs in the supervisor's view */
     ctx[18] = vec;
     __asm__ volatile("msr ELR_EL1, %0" :: "r"(lr));
+    {   /* the block returns into the JIT loop with the stack pointer it had at the fault (the save area's top) */
+        uint64_t sp_at = (uint64_t)(uintptr_t)ctx + 160;
+        if (unlikely(sp_at != psmac_spwatch.loop_sp)) psmac_sp_mismatch(2, sp_at, elr, lr, e->pc);
+    }
 
     delivered++;
     el1_ticks += cnt_now() - t0;
@@ -796,3 +835,73 @@ int psmac_mmu_fault(uint64_t *ctx, uint64_t elr, uint64_t esr, uint64_t far)
     }
     return 1;
 }
+
+
+/* SYSHandler (vectors.c): the BRK of psmac_emit_frame_check. 1 when core 0 can go on: the stack pointer is the JIT loop's
+   and x30 its return address, so the block was entered at the instruction after its call (through the loop's blr x12)
+   with nothing of the 68k's state changed yet; the unit is orphaned, so that its address is translated afresh, and the
+   loop resumes as if the block had ended at its start. Anything else is written down and stops core 0. */
+extern struct List ICache[EMU68_HASHSIZE];
+static uint32_t frames_lost, frames_recovered;
+_Static_assert(offsetof(struct M68KTranslationUnit, mt_ARMCode) == 128 && offsetof(struct M68KTranslationUnit, mt_M68kAddress) == 20,
+               "psmac_fpu.c's mac.frametest reads the unit's 68k address 108 bytes before its code");
+void psmac_frame_stats(uint32_t *lost, uint32_t *recovered) { *lost = frames_lost; *recovered = frames_recovered; }
+int psmac_frame_lost(uint64_t *ctx, uint64_t elr)
+{
+    uint64_t sp_at = (uint64_t)(uintptr_t)ctx + 160, x30 = ctx[19];
+    uint32_t a7; __asm__ volatile("mov %w0, w29" : "=r"(a7));
+    frames_lost++;
+    /* the unit whose code holds the BRK */
+    struct M68KTranslationUnit *found = NULL;
+    uint64_t want = elr & ~0x0000001000000000ull;
+    for (int h = 0; h < EMU68_HASHSIZE && !found; h++) {
+        struct Node *n;
+        ForeachNode(&ICache[h], n) {
+            struct M68KTranslationUnit *u = (struct M68KTranslationUnit *)n;
+            uint64_t c = (uint64_t)(uintptr_t)&u->mt_ARMCode[0];
+            if (want >= c && want < c + 4ull * u->mt_ARMInsnCnt + 4) { found = u; break; }
+        }
+    }
+    int via_loop = 0;
+    {   extern void JITLoop(void), JITLoopWithCRC32(void), MainLoop(void);
+        uintptr_t f1 = (uintptr_t)JITLoop, f2 = (uintptr_t)JITLoopWithCRC32, f3 = (uintptr_t)MainLoop;
+        uintptr_t lo_f = f1 < f2 ? f1 : f2, hi_f = f1 > f2 ? f1 : f2;
+        if (f3 < lo_f) lo_f = f3;
+        if (f3 > hi_f) hi_f = f3;
+        via_loop = x30 >= lo_f + 4 && x30 < hi_f + 0x400 && !(x30 & 3) && LE32(*(volatile uint32_t *)(x30 - 4)) == 0xd63f0180u;
+    }
+    const char *how = via_loop ? "the JIT loop's blr x12 (the unit's entry led into the middle of its code)"
+                    : x30 + 20 == elr ? "the helper's return (it came back with the stack 256 bytes up)"
+                    : "neither the loop nor the helper";
+    if (frames_lost <= 8)
+        kprintf("[PSMAC] a block's call frame is missing after its C helper (#%u): ARM %llx, sp %llx (the JIT loop's %llx), x30 %llx: "
+                "reached through %s; unit %p for 68k %08x, entry %p, code %p, %u instructions; 68k PC %08x, A7 %08x\n",
+                frames_lost, (unsigned long long)elr, (unsigned long long)sp_at, (unsigned long long)psmac_spwatch.loop_sp,
+                (unsigned long long)x30, how, (void *)found, found ? found->mt_M68kAddress : 0,
+                found ? found->mt_ARMEntryPoint : NULL, found ? (void *)&found->mt_ARMCode[0] : NULL,
+                found ? found->mt_ARMInsnCnt : 0, (uint32_t)ctx[18], a7);
+    if (via_loop && sp_at == psmac_spwatch.loop_sp) {
+        if (found) found->mt_M68kAddress = 0xffffffffu;     /* not found again: the address is translated afresh */
+        __asm__ volatile("msr ELR_EL1, %0" :: "r"(x30));
+        frames_recovered++;
+        return 1;
+    }
+    psmac_fatal("[PSMAC] a block's call frame is missing after its C helper at ARM %llx (sp %llx, the JIT loop's %llx, x30 %llx, "
+                "through %s; unit for 68k %08x): core 0 stops before the 68k's registers are loaded from the wrong place\n",
+                (unsigned long long)elr, (unsigned long long)sp_at, (unsigned long long)psmac_spwatch.loop_sp, (unsigned long long)x30,
+                how, found ? found->mt_M68kAddress : 0);
+    return 0;
+}
+
+/* ExecutionLoop.c (JITLoopWithCRC32): a unit whose entry is not the start of its code. Said, counted, and put right. */
+static uint32_t bad_entries;
+void psmac_bad_entry(void *unit, void *entry, uint32_t pc)
+{
+    struct M68KTranslationUnit *u = unit;
+    void *start = (void *)((uintptr_t)&u->mt_ARMCode[0] | 0x0000001000000000ull);
+    if (++bad_entries <= 8)
+        kprintf("[PSMAC] unit %p for 68k %08x (PC %08x) had its entry at %p, not at its code's start %p (#%u): put right\n",
+                unit, u->mt_M68kAddress, pc, entry, start, bad_entries);
+    u->mt_ARMEntryPoint = start;
+}
+uint32_t psmac_bad_entry_count(void) { return bad_entries; }

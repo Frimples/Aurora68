@@ -589,7 +589,15 @@ uint8_t *psmac_mmu_ram_ptr_fc(uint32_t logical, int fc)
 static uint32_t full_l2p(uint32_t logical, int *valid);
 uint32_t psmac_mmu_l2p(uint32_t logical, int *valid)
 {
-    if (unlikely(psmac_mmu_full) && translate_on) return full_l2p(logical, valid);
+    /* mac.mmu=full: the 68030's TC, not translate_on, which views_update leaves at 0 while it refuses a configuration.
+       Linux runs its kernel that way until its first process: TC enabled with SRE and the SRP, CRP still 0 (refused
+       as "not a valid configuration"), and an ioremap()ed page then has its physical address only in the tables. Its
+       emulated accesses went to the logical address until 28 November 2026 (Linux's virtio disk, psmac_vblk.c). */
+    if (unlikely(psmac_mmu_full)) {
+        if (mmu.tc & 0x80000000u) return full_l2p(logical, valid);
+        *valid = 1;
+        return logical;
+    }
     if (!translate_on || !l2p) { *valid = 1; return logical; }
     uint32_t idx = (is_bits ? (logical & ((1u << (32 - is_bits)) - 1)) : logical) >> 12;
     uint32_t e = l2p[idx];
@@ -1376,7 +1384,12 @@ uint32_t psmac_pmmu_exec(uint32_t ea, uint32_t op, uint64_t *regs, uint32_t sr, 
             if (translate_on && view[0]) psmac_mmu_access(ea, fc, !((ext >> 9) & 1), &ms);
         } else {
             int m = (ext >> 10) & 7, mask = (ext >> 5) & 7;
-            if (crp_dirty) { crp_dirty = 0; kprintf("[PSMAC:MMU] PFLUSH applies deferred CRP change\n"); views_update(super, 0); }
+            if (crp_dirty) {   /* Linux's 68030 context switch is PMOVEFD to CRP, then PFLUSH #0,#4: said the first eight times */
+                static uint32_t said;
+                crp_dirty = 0;
+                if (++said <= 8 || (said & 4095) == 0) kprintf("[PSMAC:MMU] PFLUSH applies deferred CRP change (#%u)\n", said);
+                views_update(super, 0);
+            }
             else if (view[0] && translate_on) {
                 if (s_seen && !split_now && need_split()) views_update(super, 0);   /* an S bit was met: a space for each mode */
                 else if (m == 1) {              /* PFLUSHA */
