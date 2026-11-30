@@ -169,6 +169,7 @@ static void le_tier_params(int tier, uint16_t *iv, uint16_t *win)
        hears it and the interval is the delay: 160 ms, like the fast page scan, for 19 % rather than 50 % */
     if (tier == BT_TIER_FAST) { *iv = 0x0100; *win = 0x0030; }
     else if (tier == BT_TIER_SLOW) { *iv = 0x0800; *win = 0x0030; }    /* 1.28 s / 30 ms */
+    else if (tier == BT_TIER_QUIET) { *iv = 0x0400; *win = 0x0030; }   /* 640 ms / 30 ms: the WiFi's join and DHCP (bt_hush) */
     else { *iv = 0x1000; *win = 0x0024; }                              /* 2.56 s / 22.5 ms, Linux's SLOW2: a fallback only */
 }
 
@@ -1306,8 +1307,8 @@ const char *bt_key_activity(struct bt_host *h, int key, uint32_t *ms)
     if (h->le_init == 3) return h->rpa_key == key ? "LE: connecting to it at the address it advertised" : "LE: connecting another device it heard";
     if (h->le_init == 2) return "LE: the controller's accept list is armed for it";
     if (h->le_init == 1) return !mcmp(h->call_addr, k->addr, 6) ? "LE: direct connection to it" : "LE: a direct connection to another device";
+    if (hushed(h)) return "LE: listened for at a low rate (30 ms per 640 ms) while the WiFi gets its address (a few seconds)";
     if (h->bg_scan) return "LE: the host's own scan listens for it";
-    if (hushed(h)) return "LE: not looked for while the WiFi gets its address (a few seconds)";
     if (radio_tier(h) == BT_TIER_OFF) return "LE: not looked for (bt.scan=off; Connect in Aurora68 Bluetooth looks for a minute)";
     if (radio_tier(h) == BT_TIER_IDLE) return "LE: not heard for minutes: looked for 10 s in every 5 minutes (Connect in Aurora68 Bluetooth looks at once)";
     if (h->le_lists_dirty) return "LE: the accept list is about to be written";

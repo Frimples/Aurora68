@@ -15,3 +15,5 @@ cc -std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -I$BT -o "$B/bt_re
 "$B/bt_report_test"
 cc -std=c99 -O1 -g -Wall -Wextra -Werror -I../emu68/src/alice -o "$B/inmerge_test" ../tools/inmerge_test.c
 "$B/inmerge_test"
+cc -std=c99 -O1 -g -Wall -Wextra -Werror -I../emu68/src/alice -o "$B/pointer_test" ../tools/pointer_test.c
+"$B/pointer_test"

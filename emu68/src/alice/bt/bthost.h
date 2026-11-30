@@ -64,12 +64,14 @@ enum { BT_KE_NONE, BT_KE_CONN, BT_KE_REFUSED, BT_KE_NOANSWER, BT_KE_ENC, BT_KE_D
             parameters) in every BT_SWEEP_EVERY (0.6 % on average); page scan as slow
      off    (bt.scan=off) no page scan and no LE scan at all, except for BT_FAST_MS after a Connect or a pairing
    and over all of them, the WiFi's DHCP (bt_hush, from alice_net.c when the Mac sends a DHCP request over the WiFi):
-   no page scan and no LE scan for BT_HUSH_MS, at most once per BT_HUSH_MS + BT_HUSH_GAP (Linux's brcmfmac boosts the
-   WiFi during DHCP for the same reason, btcoex.c)
+   no page scan and only the quiet LE scan (30 ms every 640 ms, 4.7 %, for paired LE devices away) for BT_HUSH_MS, at
+   most once per BT_HUSH_MS + BT_HUSH_GAP (Linux's brcmfmac boosts the WiFi during DHCP for the same reason, btcoex.c).
+   Until 30 November 2026 the quiet had no LE scan at all; a keyboard switched on at start-up then waited out the
+   WiFi's join and its DHCP, 10 to 20 s (docs/21 section 3)
    Page scan runs only while a paired Classic device is away or a pairing is going on, as Linux's (no disconnected
    entry in its accept list, no page scan). A scan for new devices (bt_scan) is the user's and runs at full time. */
 enum { BT_SCAN_AUTO, BT_SCAN_FAST, BT_SCAN_SLOW, BT_SCAN_OFF };      /* bt.scan=auto|fast|slow|off (bt_pi.c) */
-enum { BT_TIER_FAST, BT_TIER_SLOW, BT_TIER_IDLE, BT_TIER_OFF };
+enum { BT_TIER_FAST, BT_TIER_SLOW, BT_TIER_IDLE, BT_TIER_OFF, BT_TIER_QUIET };   /* QUIET: the LE scan's parameters in a quiet only */
 #define BT_FAST_MS   60000u
 #define BT_REWAKE_MS 120000u
 #define BT_IDLE_MS   300000u

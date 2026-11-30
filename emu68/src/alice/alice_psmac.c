@@ -33,6 +33,7 @@
 #include "alice_net.h"
 #include "alice_psmac.h"
 #include "alice_inmerge.h"
+#include "alice_pointer.h"
 #include "../psmac/psmac_ip.h"
 #include "wifi/fmac.h"
 #include "wifi/fmac_ap.h"
@@ -336,12 +337,81 @@ int  frf_native_usb_reboot_requested(void) { return 0; }
 int  frf_native_usb_amiga_reset_requested(void) { return 0; }
 /* a mouse (USB, Bluetooth, the testbed's scripts): in Setup and Recovery it moves through the keyboard menu (psmac_recovery_mouse) */
 extern int psmac_recovery_mouse(int dx, int dy, unsigned buttons, int wheel);
+/* the modern pointer (alice_pointer.h, docs/09 "The pointer"): mac.pointer=modern (the default) or classic,
+   mac.pointerspeed= and mac.pointeraccel= in percent (100), mac.pointerdrag= the sticky circle's radius in pixels (4, 0
+   none). Not for the virtual ADB mouse (the Mac's own acceleration has its counts) nor the testbed's scripted mouse */
+static struct ptr_cfg ptr_c;
+static struct ptr_state ptr_s;
+static int ptr_read;
+static int ptr_bypass;                             /* the testbed's scripts (script_mouse) */
+static uint32_t ptr_num(const char *name, uint32_t dflt, uint32_t max)
+{
+    extern const char *psmac_option(const char *);
+    const char *o = psmac_option(name);
+    if (!o || *o < '0' || *o > '9') {
+        return dflt;
+    }
+    uint32_t v = 0;
+    while (*o >= '0' && *o <= '9' && v < 100000u) {
+        v = v * 10u + (uint32_t)(*o++ - '0');
+    }
+    return v > max ? max : v;
+}
+static void ptr_options(void)
+{
+    extern const char *psmac_option(const char *);
+    const char *o = psmac_option("mac.pointer");
+    ptr_read = 1;
+    ptr_c.modern = !(o && o[0] == 'c');
+    ptr_c.speed_pc = ptr_num("mac.pointerspeed", 100u, 400u);
+    if (!ptr_c.speed_pc) {
+        ptr_c.speed_pc = 100u;
+    }
+    ptr_c.accel_pc = ptr_num("mac.pointeraccel", 100u, 300u);
+    ptr_c.drag_px = ptr_num("mac.pointerdrag", 4u, 20u);
+    if (ptr_c.modern) {
+        kprintf("[INPUT] pointer: modern (speed %u %%, acceleration %u %%, a click holds the pointer within %u pixels; mac.pointer=classic: a count a pixel)\n",
+                ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px);
+    } else {
+        kprintf("[INPUT] pointer: classic, a count a pixel (mac.pointer=classic)\n");
+    }
+}
+static uint32_t ptr_dbl_ms(void)                    /* the Mac's double-click time (DoubleTime, $2F0, ticks), else its default */
+{
+    extern int psmac_boot_mac_talking(void);
+    extern uint8_t *psmac_mac_ram_ptr(void);
+    uint32_t ticks = 32;
+    if (psmac_boot_mac_talking()) {
+        volatile uint8_t *ram = psmac_mac_ram_ptr();
+        uint32_t v = (uint32_t)ram[0x2f0] << 24 | (uint32_t)ram[0x2f1] << 16 | (uint32_t)ram[0x2f2] << 8 | ram[0x2f3];
+        if (v >= 5 && v <= 120) {
+            ticks = v;
+        }
+    }
+    return ticks * 50u / 3u;
+}
 void aga_virtual_mouse_update(int dx, int dy, unsigned buttons)
 {
     if (psmac_recovery_mouse(dx, dy, buttons, 0)) return;
     int32_t c = -1;
     if (buttons != 0xffffffffu) { btn_src[in_src] = (uint8_t)(buttons & 7u); c = (int32_t)btn_all(); }
+    if (!ptr_read) {
+        ptr_options();
+    }
+    if (ptr_c.modern && !ptr_bypass && !psmac_adb_takes_input()) {
+        int32_t x = dx, y = dy;
+        ptr_move(&ptr_s, &ptr_c, &x, &y, c == -1 ? 0xffffffffu : (uint32_t)c, (uint32_t)(in_now() * 1000u / in_hz()), ptr_dbl_ms());
+        dx = x;
+        dy = y;
+    }
     if (dx || dy || buttons != 0xffffffffu) ring_put(ALICE_IN_MOUSE, dx, dy, c, buttons == 0xffffffffu ? -1 : (int32_t)(buttons & 7u));
+}
+/* the testbed's scripted mouse (below): its movements are meant pixel for pixel, so the pointer's curve is left out */
+static void script_mouse(int dx, int dy, unsigned buttons)
+{
+    ptr_bypass = 1;
+    aga_virtual_mouse_update(dx, dy, buttons);
+    ptr_bypass = 0;
 }
 void pt_mouse_extra(int wheel, int pan, unsigned buttons) { (void)buttons; if (wheel && psmac_recovery_mouse(0, 0, 0xffffffffu, wheel)) return; if (wheel || pan) in_put(ALICE_IN_WHEEL, wheel, pan, 0); }
 
@@ -573,11 +643,11 @@ static int click_pt[8][3], click_n, click_i, click_phase;   /* mac.inputclick=: 
 static void in_about_step(int s)
 {
     uint32_t gap_ms = 50;
-    if (s < 40)       aga_virtual_mouse_update(-30, -20, 0);
-    else if (s < 42)  aga_virtual_mouse_update(8, 5, 0);                     /* onto the Apple menu title */
-    else if (s == 42) { aga_virtual_mouse_update(0, 0, 1); gap_ms = 300; }   /* press */
-    else if (s < 45)  { aga_virtual_mouse_update(0, 6, 1); gap_ms = 120; }   /* drag down onto "About...": y 28, inside the first item (20..35); 40 was the separator under it */
-    else if (s == 45) { aga_virtual_mouse_update(0, 0, 0); gap_ms = 500; }   /* release: the item runs */
+    if (s < 40)       script_mouse(-30, -20, 0);
+    else if (s < 42)  script_mouse(8, 5, 0);                     /* onto the Apple menu title */
+    else if (s == 42) { script_mouse(0, 0, 1); gap_ms = 300; }   /* press */
+    else if (s < 45)  { script_mouse(0, 6, 1); gap_ms = 120; }   /* drag down onto "About...": y 28, inside the first item (20..35); 40 was the separator under it */
+    else if (s == 45) { script_mouse(0, 0, 0); gap_ms = 500; }   /* release: the item runs */
     else { intest_at = 0; kprintf("[PSMAC] input about script done\n"); return; }
     intest_next = in_now() + in_hz() * gap_ms / 1000;
 }
@@ -655,11 +725,11 @@ static void in_testbed_poll(void)
     if (intest_kind == 2) { in_wifi_step(); return; }
     if (intest_kind == 4) {                                                 /* mac.inputdrag=: drag the first desktop icon onto the second screen */
         int s = intest_step++; uint32_t gap_ms = 50;
-        if (s < 40)       aga_virtual_mouse_update(-30, -20, 0);               /* the corner */
-        else if (s < 60)  aga_virtual_mouse_update(30, 2, 0);                  /* to (600, 40): the volume icon */
-        else if (s == 60) { aga_virtual_mouse_update(0, 0, 1); gap_ms = 300; } /* press */
-        else if (s < 86)  { aga_virtual_mouse_update(40, 6, 1); gap_ms = 80; } /* drag right, across the edge */
-        else if (s == 86) { aga_virtual_mouse_update(0, 0, 0); gap_ms = 500; } /* drop */
+        if (s < 40)       script_mouse(-30, -20, 0);               /* the corner */
+        else if (s < 60)  script_mouse(30, 2, 0);                  /* to (600, 40): the volume icon */
+        else if (s == 60) { script_mouse(0, 0, 1); gap_ms = 300; } /* press */
+        else if (s < 86)  { script_mouse(40, 6, 1); gap_ms = 80; } /* drag right, across the edge */
+        else if (s == 86) { script_mouse(0, 0, 0); gap_ms = 500; } /* drop */
         else { intest_at = 0; kprintf("[PSMAC] input drag script done\n"); return; }
         intest_next = now + in_hz() * gap_ms / 1000; return;
     }
@@ -667,17 +737,17 @@ static void in_testbed_poll(void)
         int s = intest_step++; uint32_t gap_ms = 50;
         static int cx, cy;
         if (s == 0) cx = cy = 0;
-        if (s < 40)       aga_virtual_mouse_update(-30, -20, 0);               /* the corner: (0, 0) */
+        if (s < 40)       script_mouse(-30, -20, 0);               /* the corner: (0, 0) */
         else if (cx != click_pt[click_i][0] || cy != click_pt[click_i][1]) {   /* to the point, 8 pixels a step */
             int dx = click_pt[click_i][0] - cx, dy = click_pt[click_i][1] - cy;
             if (dx > 8) dx = 8;
             if (dx < -8) dx = -8;
             if (dy > 8) dy = 8;
             if (dy < -8) dy = -8;
-            aga_virtual_mouse_update(dx, dy, 0); cx += dx; cy += dy;
+            script_mouse(dx, dy, 0); cx += dx; cy += dy;
         }
-        else if (click_phase == 0) { click_phase = 1; aga_virtual_mouse_update(0, 0, click_pt[click_i][2] ? 4 : 1); gap_ms = 200; }   /* press (the middle button: .PiInput makes it an Option-click) */
-        else if (click_phase == 1) { click_phase = 2; aga_virtual_mouse_update(0, 0, 0); gap_ms = 200; }      /* release */
+        else if (click_phase == 0) { click_phase = 1; script_mouse(0, 0, click_pt[click_i][2] ? 4 : 1); gap_ms = 200; }   /* press (the middle button: .PiInput makes it an Option-click) */
+        else if (click_phase == 1) { click_phase = 2; script_mouse(0, 0, 0); gap_ms = 200; }      /* release */
         else {
             kprintf("[PSMAC] input click script: clicked (%d, %d)\n", click_pt[click_i][0], click_pt[click_i][1]);
             if (++click_i >= click_n) { intest_at = 0; kprintf("[PSMAC] input click script done\n"); return; }
@@ -701,7 +771,7 @@ static void in_testbed_poll(void)
         static int phase, k;
         uint32_t gap_ms = 50;
         if (phase >= (int)(sizeof edge_script / sizeof edge_script[0])) { intest_at = 0; kprintf("[PSMAC] input edge script done\n"); return; }
-        if (k < edge_script[phase].n) { aga_virtual_mouse_update(edge_script[phase].dx, edge_script[phase].dy, 0); k++; }
+        if (k < edge_script[phase].n) { script_mouse(edge_script[phase].dx, edge_script[phase].dy, 0); k++; }
         else {
             if (edge_script[phase].what) kprintf("[PSMAC] input edge script: %s, pausing %d s\n", edge_script[phase].what, edge_script[phase].pause_s);
             gap_ms = 1000u * (uint32_t)edge_script[phase].pause_s + 50; phase++; k = 0;
@@ -731,7 +801,7 @@ static void in_testbed_poll(void)
         int src = ms[s].src == 2 ? ALICE_SRC_USB : ALICE_SRC_BT0 + ms[s].src;
         psmac_input_from(src, ms[s].src == 2 ? 0 : ms[s].src ? bt_b : bt_a);
         if (ms[s].kind == 0) { uint8_t r[8] = { ms[s].mods, 0, ms[s].key }; frf_native_usb_keyboard_boot_report(r); }
-        else if (ms[s].kind == 1) aga_virtual_mouse_update(0, 0, (unsigned)ms[s].b);
+        else if (ms[s].kind == 1) script_mouse(0, 0, (unsigned)ms[s].b);
         else psmac_input_gone(src);
         psmac_input_from(ALICE_SRC_USB, 0);
         intest_next = now + in_hz() * ms[s].gap / 1000; return;
@@ -760,7 +830,7 @@ static void in_testbed_poll(void)
         if (phase >= (int)(sizeof as / sizeof as[0])) { intest_at = 0; kprintf("[PSMAC] input ADB script done\n"); return; }
         if (as[phase].key || as[phase].mods || (phase && (as[phase - 1].key || as[phase - 1].mods))) {
             uint8_t r[8] = { as[phase].mods, 0, as[phase].key }; frf_native_usb_keyboard_boot_report(r);
-        } else aga_virtual_mouse_update(as[phase].dx, as[phase].dy, as[phase].btn);
+        } else script_mouse(as[phase].dx, as[phase].dy, as[phase].btn);
         if (++k >= as[phase].n) {
             if (as[phase].what) kprintf("[PSMAC] input ADB script: %s\n", as[phase].what);
             k = 0; phase++;
@@ -790,19 +860,19 @@ static void in_testbed_poll(void)
     }
     if (intest_kind == 3) {                                                 /* mac.inputright=: walk the mouse onto the second screen */
         int s = intest_step++;
-        if (s < 60) { aga_virtual_mouse_update(30, 4, 0); intest_next = now + in_hz() * 50 / 1000; }
+        if (s < 60) { script_mouse(30, 4, 0); intest_next = now + in_hz() * 50 / 1000; }
         else { intest_at = 0; kprintf("[PSMAC] input right script done\n"); }
         return;
     }
     static const uint8_t typed[] = { 0x0b, 0x08, 0x0f, 0x0f, 0x12, 0 };     /* h e l l o in USB usages */
     int s = intest_step++;
     uint32_t gap_ms = 50;
-    if (s < 40)       aga_virtual_mouse_update(-30, -20, 0);                 /* to the top-left corner */
-    else if (s < 42)  aga_virtual_mouse_update(12, 6, 0);                    /* onto the Apple menu */
-    else if (s == 42) { aga_virtual_mouse_update(0, 0, 1); gap_ms = 300; }   /* press */
-    else if (s == 43) { aga_virtual_mouse_update(0, 0, 0); gap_ms = 1500; }  /* release: the menu stays open on System 7 */
-    else if (s == 44) { aga_virtual_mouse_update(0, 0, 1); gap_ms = 200; }   /* click again to close it */
-    else if (s == 45) { aga_virtual_mouse_update(0, 0, 0); gap_ms = 500; }
+    if (s < 40)       script_mouse(-30, -20, 0);                 /* to the top-left corner */
+    else if (s < 42)  script_mouse(12, 6, 0);                    /* onto the Apple menu */
+    else if (s == 42) { script_mouse(0, 0, 1); gap_ms = 300; }   /* press */
+    else if (s == 43) { script_mouse(0, 0, 0); gap_ms = 1500; }  /* release: the menu stays open on System 7 */
+    else if (s == 44) { script_mouse(0, 0, 1); gap_ms = 200; }   /* click again to close it */
+    else if (s == 45) { script_mouse(0, 0, 0); gap_ms = 500; }
     else if (s < 46 + 2 * (int)(sizeof typed - 1)) {                        /* type: down, up per letter */
         int k = (s - 46) / 2, down = !((s - 46) & 1);
         in_key(typed[k], down, 0); gap_ms = 80;
@@ -1334,7 +1404,7 @@ static void bsim_keys_poll(volatile struct an_bt *b, uint64_t now)
     if (bks_phase == 1) {                                       /* the key or button let go */
         uint8_t r[8] = { (uint8_t)(bks_shift ? 0x02 : 0) };
         if (bks_usage) frf_native_usb_keyboard_boot_report(r);
-        if (bks_button) aga_virtual_mouse_update(0, 0, 0);
+        if (bks_button) script_mouse(0, 0, 0);
         bks_usage = 0; bks_button = 0; bks_phase = 0;
         bks_next = now + in_hz() * 170 / 1000;
         return;
@@ -1365,8 +1435,8 @@ static void bsim_keys_poll(volatile struct an_bt *b, uint64_t now)
         bks_shift = tok[0] == 's'; uint8_t r[8] = { (uint8_t)(bks_shift ? 0x02 : 0) }; frf_native_usb_keyboard_boot_report(r);
         kprintf("[BT-SIM] Shift %s\n", bks_shift ? "held" : "let go"); bks_next = now + in_hz() / 4; return;
     }
-    if (!__builtin_strcmp(tok, "mdown") || !__builtin_strcmp(tok, "mup")) { aga_virtual_mouse_update(0, tok[1] == 'd' ? 120 : -120, 0); kprintf("[BT-SIM] mouse %s\n", tok + 1); bks_next = now + in_hz() / 4; return; }
-    if (!__builtin_strcmp(tok, "click") || !__builtin_strcmp(tok, "rclick")) { bks_button = tok[0] == 'r' ? 2 : 1; aga_virtual_mouse_update(0, 0, bks_button); bks_phase = 1; kprintf("[BT-SIM] %s\n", tok); return; }
+    if (!__builtin_strcmp(tok, "mdown") || !__builtin_strcmp(tok, "mup")) { script_mouse(0, tok[1] == 'd' ? 120 : -120, 0); kprintf("[BT-SIM] mouse %s\n", tok + 1); bks_next = now + in_hz() / 4; return; }
+    if (!__builtin_strcmp(tok, "click") || !__builtin_strcmp(tok, "rclick")) { bks_button = tok[0] == 'r' ? 2 : 1; script_mouse(0, 0, bks_button); bks_phase = 1; kprintf("[BT-SIM] %s\n", tok); return; }
     if (tok[0] == 'w') { uint32_t v = 0; for (const char *q = tok + 1; *q >= '0' && *q <= '9'; q++) v = v * 10 + (uint32_t)(*q - '0'); bks_next = now + in_hz() * v / 10; return; }
     kprintf("[BT-SIM] mac.btsimkeys: \"%s\" is not a token\n", tok);
 }

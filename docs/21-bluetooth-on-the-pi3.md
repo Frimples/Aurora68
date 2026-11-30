@@ -93,8 +93,9 @@ passed as it is. The WiFi start logs `btc_mode` (docs/08 item 140; `alice_net.c:
 priority while DHCP runs. Only `brcmf_cfg80211_crit_proto_start` turns that on, when user space asks for
 `NL80211_CRIT_PROTO_DHCP` through nl80211. Raspberry Pi OS's network stack does not ask for it as far as we found.
 (Item 140 said Android's `BTCOEXMODE`. The mechanism in this tree is nl80211's critical protocol, and the conclusion
-is the same.) *Ours:* `bt_hush` (docs/08 item 140) does the same job from the Bluetooth side: no scans for 10 s around
-the WiFi's join and its DHCP.
+is the same.) *Ours:* `bt_hush` (docs/08 item 140) does the same job from the Bluetooth side: for 10 s around
+the WiFi's join and its DHCP no page scan, and since 30 November 2026 the LE scan at 30 ms every 640 ms (4.7 %) instead of none,
+so a keyboard switched on with the SE connects in under a second rather than after the quiet (docs/08 item 172b).
 
 **WiFi power save.** brcmfmac starts with power save on (`cfg->pwr_save = true`, so `PM_FAST`, `cfg80211.c:7055`). Its
 coexistence uses power save to ask the access point to hold frames while Bluetooth has the antenna. raspberrypi/linux

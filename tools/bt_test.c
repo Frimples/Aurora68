@@ -20,7 +20,7 @@
  *     only while a paired Classic device is away, "fast connectable" for the first minute and then the default 1.28 s;
  *     the host's own LE scan 30 ms per 160 ms for that minute, then 30 ms per 1.28 s, then only a 10 s sweep in every five
  *     minutes when nothing has been heard for five minutes; a link going down brings the fast minute back at most once
- *     per three minutes; the WiFi joining or its DHCP quiets every scan for 10 s, at most two thirds of the time;
+ *     per three minutes; the WiFi joining or its DHCP stops the page scan and slows the LE scan to 4.7 % for 10 s, at most two thirds of the time;
  *     bt.scan=fast keeps it fast, bt.scan=off keeps the radio quiet until a Connect; the shares bt_radio_now reports;
  *   - the lock-up hunt and Raspberry Pi OS's parameters (25 November 2026, docs/21 and docs/08 item 141): LE connections
  *     asked for at Linux's 30 to 50 ms, a direct connection's scan 30 ms per 120 ms; a device's Connection Parameter
@@ -384,20 +384,22 @@ int main(int argc, char **argv)
         /* a Connect asked for: fast at once */
         bt_connect(&H, ident); run(100);
         { struct bt_radio r; bt_radio_now(&H, &r); CHECK(r.tier == BT_TIER_FAST, "a Connect: fast"); }
-        /* the Mac's DHCP over the WiFi: no scans for 10 s, not again within the next 5 s */
+        /* the Mac's DHCP over the WiFi: no page scan and the LE scan at 30 ms per 640 ms for 10 s, not again within the next 5 s */
         {
             CHECK(H.bg_scan && H.ps_on, "after the Connect: scans on");
             bt_hush(&H, BT_HUSH_MS, "test"); run(100);
             struct bt_radio r; bt_radio_now(&H, &r);
-            CHECK(!H.bg_scan && !H.ps_on && r.hush_ms > 9000 && r.permille == 0, "DHCP: no page scan, no LE scan (%u per mille)", r.permille);
+            CHECK(H.bg_scan && !H.ps_on && r.hush_ms > 9000 && r.le_int == 0x0400 && r.le_win == 0x0030 && r.permille < 50,
+                  "DHCP: no page scan, the LE scan 30 ms per 640 ms (%u per mille)", r.permille);
+            { int sp = last_op(0x200b); CHECK(sp >= 0 && le16v(out[sp].b + 5) == 0x0400 && le16v(out[sp].b + 7) == 0x0030, "the quiet's scan parameters sent"); }
             uint32_t ms; CHECK(strstr(bt_key_activity(&H, 1, &ms), "WiFi") != 0, "the heartbeat says why");
             run(10000);
-            CHECK(H.bg_scan && H.ps_on, "10 s later the scans again");
+            { struct bt_radio r2; bt_radio_now(&H, &r2); CHECK(H.bg_scan && H.ps_on && r2.le_int == 0x0100, "10 s later the fast scans again"); }
             bt_hush(&H, BT_HUSH_MS, "test"); run(100);
             CHECK(H.bg_scan && H.ps_on, "a second DHCP within 5 s of the first's end: not quiet again (scans at least a third of the time)");
             run(10000);
             bt_hush(&H, BT_HUSH_MS, "test"); run(100);
-            CHECK(!H.bg_scan && H.hush_n == 2, "after the gap, quiet again (%u)", H.hush_n);
+            CHECK(H.bg_scan && H.bg_tier == 1 + BT_TIER_QUIET && !H.ps_on && H.hush_n == 2, "after the gap, quiet again (%u)", H.hush_n);
             run(10500);
         }
     }

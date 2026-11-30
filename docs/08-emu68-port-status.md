@@ -8452,3 +8452,20 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    - *Not verified:* QEMU (the run docs/16 describes needs the IIci ROM and a System 7.1 image, which were not at hand),
      the owner's SE, System 6. QuickTime's frame decoder path (`psmac_vframes.c`) is not changed: it draws while the
      68k waits for its request, inside the clip rectangle QuickTime gives, so the Mac changes no window meanwhile.
+
+172b. *(numbered after item 172, the SE's 2.5 MB)* **Bluetooth keyboards at start-up: listening through the WiFi's
+   quiet, and a modern pointer (30 November 2026).** The owner: Bluetooth "is taking 10-20 seconds" to connect, and
+   must not interrupt the WiFi. The log of a start (two LE keyboards, both static random addresses): the firmware sent
+   at 115200 baud in 2.9 s (the 921600 download had fallen back, the reason before the log's 56 KiB), then `[BT] radio:
+   no scans for 10 s (the Mac's DHCP over the WiFi)`, and the keyboard connected only at `[BT] radio: the scans again`.
+   Item 140's quiet (`bt_hush`) stops every scan for 10 s when the WiFi joins and again when a DHCP request goes out,
+   so a keyboard switched on with the SE waited out both. The quiet existed because two thirds of the radio had gone
+   to Bluetooth's scans (a broadcast DHCP offer is not retried); its cure was to take Bluetooth's share to nothing. Now
+   the quiet keeps the page scan off but leaves the LE scan running at 30 ms every 640 ms (4.7 % of the radio, against
+   33 % in the fast tier and 67 % before item 140): a device that wants to reconnect advertises every 20 to 30 ms, so a
+   30 ms window hears it and is connected within about 0.64 s. `bt_test.c` checks the quiet's parameters, the page scan
+   off, and the fast scans after it (126 checks). Not yet on the SE: the WiFi's DHCP with this 4.7 %, and the time
+   from power-on to a connected keyboard. Left as it is: the firmware's speed (the 921600 download falls back once
+   when the chip refuses; a log from the start would say why). The same day, the modern pointer (docs/09 "The
+   pointer"; `alice_pointer.h`, `tools/pointer_test.c`, 16 checks), default on, `mac.pointer=classic` for the old way.
+

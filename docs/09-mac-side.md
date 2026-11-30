@@ -1566,6 +1566,33 @@ PC keyboards: by default the Windows key is Command and Alt is Option (Apple's o
 keyboards). `mac.altcmd=1` swaps them, so the key beside the space bar is Command as on a Mac
 keyboard. Both apply to USB and Bluetooth keyboards.
 
+### The pointer: a modern mouse on a 1985 cursor (30 November 2026)
+`.PiInput` adds each mouse movement to the cursor one count to one pixel, which suited a mouse of some 200 counts per
+inch in 1985; a USB or Bluetooth mouse of today reports eight times as many, polled faster or slower than the Mac's
+60 Hz, and the owner found the pointer "finicky". The Mac's own Mouse control panel never sees these counts (they do
+not come through ADB), so the kernel does what desktop systems settled on, before the movement reaches the input ring
+(`emu68/src/alice/alice_pointer.h`, used in `alice_psmac.c`; the owner's research notes on NewIntuition 46.29 for the
+Amiga, and the work they summarise: Casiez, Vogel, Balakrishnan and Cockburn 2008, Casiez and Roussel 2011, libinput's
+adaptive profile):
+- *A transfer function of speed.* Each report's length (the larger axis plus half the smaller) is turned into counts
+  per 1/60 s from the time since the previous report, averaged with the previous one, and the gain follows a
+  smoothstep from 0.75 at three counts a frame or fewer to 1.875 at thirty or more: finer than before when slow,
+  further when fast, no lurch anywhere. `mac.pointerspeed=` scales the whole curve, `mac.pointeraccel=` its rise.
+- *Sub-pixel positions.* The movement is kept in 16.16 fixed point and the fraction carried to the next report.
+- *The sticky circle.* From a button press, and after its release for the Mac's double-click time (DoubleTime, read
+  from low memory), movement is collected and not applied until it leaves a circle of `mac.pointerdrag=` pixels (4);
+  then all of it at once. A click with jitter stays a click, the second click of a double-click lands where the first
+  did, a drag ends where it would have.
+Classic (`mac.pointer=classic`) passes every count as before. Not affected: the SE's own mouse (the Mac's ADB), the
+remote control (absolute positions), the virtual ADB mouse under A/UX (the system's own acceleration), and the
+testbed's scripted mice (`script_mouse`: their movements are meant pixel for pixel). `tools/pointer_test.c` (run by
+`tools/bt_test.sh`) checks it on the PC: ten counts two a frame give 7 pixels and sixty counts fifteen a frame 72 (NewIntuition's
+A/B rig: 7 and 70), the same hand movement from a 1000 Hz mouse within 15 % of the 60 Hz one, single slow counts add up,
+a click with three counts of jitter does not move, a double-click stays, a drag lands exactly. Not yet tried by hand on the
+SE. The NewIntuition notes' other items do not carry over the same way: a pressed button's release margin and the
+sub-menu triangle belong to the Control and Menu Managers, a later Mac-side extension if wanted; a settings window on the
+Mac (instead of cmdline.txt) is the next step.
+
 ### Without `.PiInput`: the same keyboards and mice as ADB devices on the SE (27 November 2026)
 `.PiInput` is a Mac OS driver, and a system that brings its own kernel never opens it: A/UX 3 reads keyboard and
 mouse from ADB itself. For such a system the SE board's kernel presents the Pi's keyboards and mice as two ADB

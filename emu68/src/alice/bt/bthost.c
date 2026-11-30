@@ -290,7 +290,7 @@ static int radio_tier_left(struct bt_host *h, uint32_t *left)
     return tier;
 }
 static int radio_tier(struct bt_host *h) { return radio_tier_left(h, 0); }
-/* the WiFi's DHCP (bt_hush): no background scan at all while it lasts */
+/* the WiFi's join and DHCP (bt_hush): no page scan while it lasts, and the LE scan at the quiet's low duty */
 static int hushed(struct bt_host *h) { return h->hush_set && !due(h, h->hush_until); }
 /* the idle tier's LE sweep: BT_SWEEP_MS in every BT_SWEEP_EVERY, by the clock (one odd gap when it wraps, 49 days) */
 static int sweep_now(struct bt_host *h) { return now(h) % BT_SWEEP_EVERY < BT_SWEEP_MS; }
@@ -298,7 +298,8 @@ static int sweep_now(struct bt_host *h) { return now(h) % BT_SWEEP_EVERY < BT_SW
 static int le_plan(struct bt_host *h)
 {
     int tier = radio_tier(h);
-    if (hushed(h) || tier == BT_TIER_OFF) return 0;
+    if (tier == BT_TIER_OFF) return 0;
+    if (hushed(h)) return 1 + BT_TIER_QUIET;         // a keyboard switched on now is heard within 0.64 s, at 4.7 % of the radio
     if (tier == BT_TIER_IDLE) return sweep_now(h) ? 1 + BT_TIER_FAST : 0;
     return 1 + tier;
 }
@@ -320,7 +321,7 @@ void bt_hush(struct bt_host *h, uint32_t ms, const char *why)
     h->hush_until = now(h) + ms;
     h->hush_set = 1;
     h->hush_n++;
-    lg(h, "radio: no scans for %u s (%s)", ms / 1000u, why);
+    lg(h, "radio: quiet for %u s (%s): no page scan, the LE scan 30 ms per 640 ms", ms / 1000u, why);
 }
 static int classic_away(struct bt_host *h)          /* a paired Classic device not connected now */
 {

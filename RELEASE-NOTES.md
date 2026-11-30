@@ -1,5 +1,15 @@
 # Aurora68 release notes
 
+## 0.21 — in progress (not released)
+
+- **A modern pointer for USB and Bluetooth mice** (docs/09 "The pointer"). Slow movements are finer and fast ones go
+  further, along a smooth curve; fractions of a pixel are kept; a click holds the pointer still within a few pixels, so
+  clicks and double-clicks stay where they were aimed and drags still land exactly. `mac.pointer=classic` for the old
+  one count, one pixel; `mac.pointerspeed=`, `mac.pointeraccel=`, `mac.pointerdrag=` to adjust. Kernel.
+- **Bluetooth keyboards connect during the WiFi's start-up** (docs/08 item 172b). While the WiFi joins and gets its
+  address, Bluetooth now keeps listening at 4.7 % of the radio instead of stopping for 10 s each time, so a keyboard
+  switched on with the SE connects in under a second rather than after 10 to 20 s. Kernel.
+
 ## 0.20 — the SE's floppy works, Debian Linux on the SE (experimental) (30 November 2026)
 
 - **The SE's own floppy drive: format, read and write** (docs/08 items 153 to 167). Before this release a floppy put
