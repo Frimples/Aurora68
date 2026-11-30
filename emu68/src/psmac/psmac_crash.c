@@ -82,8 +82,8 @@ volatile uint32_t psmac_fpu_traps, psmac_fpu_trap_pc;   /* mac.fpu=none: FPU ins
 // that disk for "open files". M68K_Exception hands over the A-line traps of the File Manager; those whose volume is
 // in a floppy drive (the VCB's drive number 1 or 2) or whose file is on one are kept, each with its parameter
 // block's fields, and its result is read from the block when the next one comes. Printed by the heartbeat,
-// each call once. mac.fstrace=off leaves it.
-volatile int psmac_fstrace_on = 1, psmac_fstrace_pending;
+// each call once. Off unless mac.fstrace=on (floppies) or mac.fstrace=all.
+volatile int psmac_fstrace_on = 0, psmac_fstrace_pending;
 #define FST_N 512
 static struct { uint32_t pc, pb, d0, req, off, misc, act; uint16_t trap, mode; int16_t vref, ref, res; uint8_t done, drv;
                 char name[20], app[8]; } fst[FST_N];
@@ -234,7 +234,7 @@ void psmac_fstrace_report(void)
         extern const char *psmac_option(const char *);
         const char *o = psmac_option("mac.fstrace");
         opt_read = 1;
-        if (o && o[0] == 'o' && o[1] == 'f') psmac_fstrace_on = 0;
+        if (o && ((o[0] == 'o' && o[1] == 'n') || o[0] == 'a')) psmac_fstrace_on = 1;
         if (o && o[0] == 'a') fst_all = 1;
     }
     uint32_t n = __atomic_load_n(&fst_n, __ATOMIC_ACQUIRE);

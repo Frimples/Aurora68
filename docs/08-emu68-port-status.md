@@ -8288,9 +8288,9 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    Create, Delete, Rename, Get/SetFileInfo, Allocate, Get/SetEOF, SetFPos, FlushVol, Mount, Unmount, Eject and
    HFSDispatch; those on a volume in drive 1 or 2, or on a file of one, are kept with their parameter block's
    fields, the program in front, and the result read from the block at the first trap after the call). The
-   heartbeat prints each once as `[MAC:FS]` lines. `mac.fstrace=off` leaves it; `mac.fstrace=all` takes every
+   heartbeat prints each once as `[MAC:FS]` lines. It is off unless `mac.fstrace=on` (on main since 0.20); `mac.fstrace=all` takes every
    volume but the startup one (the testbed, which has no floppy: there it shows the Finder open the MFS
-   volume's Desktop file read-only, close it, and open it again for writing). Branch `floppy-400k` only.
+   volume's Desktop file read-only, close it, and open it again for writing).
    The first trace that recorded anything (the first build looked for a floppy's volume by the wrong field of
    the VCB: the drive number is at +72) changed the picture. On the owner's SE, as the One-Sided floppy mounts,
    the Finder opens the Desktop file's resource fork (reference 1694), writes a new, empty resource map (16
