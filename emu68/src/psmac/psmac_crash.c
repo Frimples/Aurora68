@@ -163,6 +163,25 @@ static void fst_record(const struct psmac_crash_args *a, uint16_t tw)
         close_q = q;
         close_left = 600;
     }
+    if (to_driver && n <= 3 && fst[q].off >= 0x02000000u) {
+        // a read or write of the floppy at a position no floppy has (docs/08 item 168): the 68k's registers and the
+        // top of its stack as the call is made, so the code that asked can be found
+        static uint32_t wild;
+        if (wild++ < 3) {
+            kprintf("[MAC:FS] floppy %s at byte %u ($%08x), block %u: PB %08x, called from %08x, SR %04x | D0-D7",
+                    n == 2 ? "read" : "write", fst[q].off, fst[q].off, fst[q].off >> 9, pb, a->pc, a->sr);
+            for (int k = 0; k < 8; k++) kprintf(" %08x", a->regs[k]);
+            kprintf(" | A0-A7");
+            for (int k = 8; k < 16; k++) kprintf(" %08x", a->regs[k]);
+            kprintf(" | stack");
+            for (uint32_t k = 0; k < 24; k++) kprintf(" %08x", fst_l((a->regs[15] & mask) + 4 * k));
+            kprintf(" | A6 stack");
+            for (uint32_t k = 0; k < 16; k++) kprintf(" %08x", fst_l((a->regs[14] & mask) + 4 * k));
+            kprintf(" | PB");
+            for (uint32_t k = 0; k < 13; k++) kprintf(" %08x", fst_l(pb + 4 * k));
+            kprintf("\n");
+        }
+    }
     if (to_driver) {
         fst[q].drv |= 0x80;
         if (n >= 4) fst[q].mode = (uint16_t)fst_w(pb + 26);                 // csCode
