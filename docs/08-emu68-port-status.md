@@ -8078,3 +8078,11 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    written or a nibble read in the last 100 us (`psmac_se_iwm_stream`), a turn serves a waiting request and does
    nothing else; everything waits for the gap between sectors (a sector lasts 12 ms, a format's track 0.2 s).
    The log counts those turns. Built, the host test run; not run in the MAME SE. Floppy test 9.
+161. **A late byte's own timeline (30 November 2026).** The owner's SE with item 160's kernel (floppy test 9):
+   168,208 bytes in 15 runs, 13 clean, the service core's part gone (its longest wait 0.1 us, 27.7 million turns
+   for the floppy alone). The two late bytes (15.3 us on average): one poll of 6.0 us, and 6.4 us outside the
+   accesses where a byte has 3.0: time lost on core 0, between or around its accesses, and the totals cannot say
+   where. Core 0 takes no ARM interrupt (only the timer's event stream), nothing was translated or re-checked.
+   Not explained. So core 0 now keeps its last 32 accesses while the floppy is in use (start, end, kind), and the
+   first three late bytes keep theirs: the report prints each access as start>end in microseconds before the
+   late byte's write. Floppy test 10.

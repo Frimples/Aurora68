@@ -1054,6 +1054,50 @@ static void iwm_w_poll_done(uint32_t r, uint64_t t0)
     }
 }
 // a data write in write mode at t
+// docs/08 item 161: the last accesses of core 0 while the floppy is in use, kept when a written byte is late, so the
+// log shows where its microseconds went (inside which access, or between which two)
+#define IWM_TR_N 32
+static struct { uint64_t t0, t1; uint8_t k; } iwm_tr[IWM_TR_N];
+static uint32_t iwm_tr_i;
+static struct { uint64_t t; uint32_t work_ns, n; struct { int32_t a, b; uint8_t k; } e[IWM_TR_N]; } iwm_tr_kept[3];
+static uint32_t iwm_tr_kept_n;
+static void iwm_tr_keep(uint64_t t, uint32_t work_ns)
+{
+    if (iwm_tr_kept_n >= 3) {
+        return;
+    }
+    uint32_t q = iwm_tr_kept_n, n = 0;
+    iwm_tr_kept[q].t = t;
+    iwm_tr_kept[q].work_ns = work_ns;
+    for (uint32_t j = 0; j < IWM_TR_N; j++) {
+        uint32_t x = (iwm_tr_i + j) % IWM_TR_N;   // oldest first
+        if (!iwm_tr[x].t0) {
+            continue;
+        }
+        int64_t a = (int64_t)(iwm_tr[x].t0 - t), b = iwm_tr[x].t1 ? (int64_t)(iwm_tr[x].t1 - t) : 0;
+        iwm_tr_kept[q].e[n].a = (int32_t)(a * 10000000 / (int64_t)asc_hz());   // tenths of a microsecond
+        iwm_tr_kept[q].e[n].b = (int32_t)(b * 10000000 / (int64_t)asc_hz());
+        iwm_tr_kept[q].e[n].k = iwm_tr[x].k;
+        n++;
+    }
+    iwm_tr_kept[q].n = n;
+    iwm_tr_kept_n = q + 1;
+}
+static void iwm_tr_print(void)
+{
+    static const char kc[] = "PDSVOL";              // IWM poll, IWM data, SCC, VIA on the wire, other, answered here
+    for (uint32_t q = 0; q < iwm_tr_kept_n; q++) {  // in every report: a log saved later still has them
+        kprintf("[PSMAC:IWM]   late byte %u (%u.%u us of work): core 0's accesses before it, each as start>end in us "
+                "before the byte's write (P poll, D data, V VIA on the wire, S SCC, L answered here, O other):", q + 1,
+                iwm_tr_kept[q].work_ns / 1000, iwm_tr_kept[q].work_ns % 1000 / 100);
+        for (uint32_t j = 0; j < iwm_tr_kept[q].n; j++) {
+            int32_t a = -iwm_tr_kept[q].e[j].a, b = -iwm_tr_kept[q].e[j].b;
+            kprintf(" %c%d.%d>%d.%d", kc[iwm_tr_kept[q].e[j].k < 6 ? iwm_tr_kept[q].e[j].k : 4], a / 10, a % 10, b / 10,
+                    b % 10);
+        }
+        kprintf("\n");
+    }
+}
 static void iwm_w_data(uint64_t t)
 {
     iwm_w.bytes++;
@@ -1091,6 +1135,7 @@ static void iwm_w_data(uint64_t t)
         if (work_ns >= 14800) {
             iwm_w.late++;
             iwm_w_run_bad = 1;
+            iwm_tr_keep(t, work_ns);
             if (tr != iwm_w_tr_last) {
                 iwm_wc.translate++;
             } else if (rc != iwm_w_rc_last) {
@@ -1266,9 +1311,17 @@ int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t 
     depth++;
     iwm_k_local = 0;
     via15_was = k == 3 && ((off >> 9) & 15) == 15;   // VIA1 register 15, local or not
+    uint32_t tr = iwm_tr_i++ % IWM_TR_N;
+    iwm_tr[tr].t0 = t0;
+    iwm_tr[tr].t1 = 0;
+    iwm_tr[tr].k = (uint8_t)k;
     int handled = se_access_one(addr, size, write, data, val, posted);
     depth--;
     uint64_t t1 = asc_now();
+    iwm_tr[tr].t1 = t1;
+    if (iwm_k_local) {
+        iwm_tr[tr].k = 5;
+    }
     if (via15_was) {                             // the ROM's delay routine: 17 reads and write-backs of port A
         if (!via15_run++) {
             via15_run_t0 = t0;
@@ -2707,6 +2760,7 @@ static void iwm_report(void)
         uint32_t av = via15_delay.n ? ticks_ns(via15_delay.sum / via15_delay.n) : 0;
         { extern uint32_t psmac_bus_floppy_turns(void); static uint32_t ft_last; uint32_t ft = psmac_bus_floppy_turns();
           if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
+        iwm_tr_print();
         kprintf("[PSMAC:IWM]   answered here while the floppy is in use: VIA port A reads %u, its writes not sent (no pin "
                 "changed) %u, SCC RR3 after a pointer 3 %u, SCC control reads while writing %u | the ROM's delay routine "
                 "($4086FDDC, 17 reads and write-backs of port A): %u times, the first %u.%u us, %u.%u-%u.%u, %u.%u on average "
