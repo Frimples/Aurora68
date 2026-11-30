@@ -798,6 +798,7 @@ static void se_frame(void)
     if (vcs != &scr[0] || con_keep) d->frames++;
 }
 
+static uint32_t psmac_display_floppy_holds;      /* times the HDMI picture waited for the floppy (item 162) */
 /* from the service core's loop, every turn: the 60 Hz tick (VBL), and a band of the picture */
 void psmac_display_poll(void)
 {
@@ -806,7 +807,37 @@ void psmac_display_poll(void)
     uint64_t hz; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
     if (!next_tick) { next_tick = now + hz / 60; return; }
     volatile struct psmb_display *vd = vcs->disp;
-    if (band_active) {
+    /* The HDMI picture waits for the floppy (30 November 2026, docs/08 item 162). Converting a 2560 by 1440 frame
+       moves 30 MB through the Pi's memory in bands of half a millisecond, and on the owner's SE the IWM's bus cycles
+       took twice as long in stretches of 100 us and more, one of them 12 us: the late byte that ended a format's
+       track. So while the floppy is in use (an IWM access in the last 5 ms) no band is converted: never while the
+       IWM writes, and while it reads only for 25 ms once a second, so that a long copy still shows its progress. */
+    int floppy_hold = 0;
+    {
+        extern int psmac_se_floppy_busy(void), psmac_se_iwm_writing(void);
+        static uint64_t allow_t, win_end;
+        static int was;
+        if (!(psmac_board_se && !psmac_board_solo) || !psmac_se_floppy_busy()) {
+            allow_t = now;
+            was = 0;
+        } else {
+            if (psmac_se_iwm_writing()) {
+                floppy_hold = 1;
+            } else if ((int64_t)(now - win_end) < 0) {
+                floppy_hold = 0;
+            } else if (now - allow_t >= hz) {
+                allow_t = now;
+                win_end = now + hz / 40;
+            } else {
+                floppy_hold = 1;
+            }
+            if (floppy_hold && !was) {
+                psmac_display_floppy_holds++;
+            }
+            was = floppy_hold;
+        }
+    }
+    if (band_active && !floppy_hold) {
         if ((vd->flags & PSMB_DISP_ENABLED) && !con_keep) convert_band();
         else band_active = 0;
     }
@@ -830,7 +861,7 @@ void psmac_display_poll(void)
         con_off = 1;
         /* if the last one is done, a thirtieth of a second has gone by since it began, and core 3 has
            had as long to itself as the last frame took (FRAME_SHARE) */
-        if (!band_active && now - frame_t0 >= hz / 31 && now - frame_end >= frame_rest && convert_start()) {
+        if (!band_active && !floppy_hold && now - frame_t0 >= hz / 31 && now - frame_end >= frame_rest && convert_start()) {
             frame_t0 = now;
             frame_busy = 0; frame_bands = 0;
             band_active = 1;
@@ -842,6 +873,7 @@ void psmac_display_poll(void)
 /* for the heartbeat */
 void psmac_display_report(void)
 {
+    { static uint32_t said; if (psmac_display_floppy_holds != said) { said = psmac_display_floppy_holds; kprintf("[PSMAC]   the HDMI picture has waited for the floppy %u times so far (no frame converted while the IWM writes)\n", said); } }
     for (int i = 0; vcs && i < nscr; i++) {
         volatile struct psmb_display *d = scr[i].disp;
         const char *name = nscr == 1 ? "" : i ? " 1 (HDMI)" : " 0 (SE)";

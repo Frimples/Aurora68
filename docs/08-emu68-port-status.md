@@ -8086,3 +8086,15 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    Not explained. So core 0 now keeps its last 32 accesses while the floppy is in use (start, end, kind), and the
    first three late bytes keep theirs: the report prints each access as start>end in microseconds before the
    late byte's write. Floppy test 10.
+162. **The late bytes' timelines: slow bus cycles in stretches; the HDMI picture waits for the floppy (30 November
+   2026).** The owner's SE with item 161's kernel (floppy test 10): 231,286 bytes in 21 runs, 18 clean, three late
+   bytes of 15.0 us, and their timelines. Two are alike: for the 110 us before the late byte every poll of the
+   IWM took 4 to 5.7 us (2.1 on average over all writes), one 8.7, and the last one 11.8 and 11.9 us, start to
+   end on core 0, with the service core's wait at 0.0 us: the bus cycle itself, or the two cores' way to each
+   other, was slow for a stretch, and once very slow. The third is a run's first byte (the data write before it
+   2.8 us, its poll 5.1). What makes a cycle slow is not known. What is known to load the Pi's memory in stretches
+   of that length: the HDMI picture, 2560 by 1440 in millions on the owner's SE, converted on core 3 in 29 bands
+   of half a millisecond, 14 to 19 ms a frame (the tester's 640 by 480 screen: 1.2 ms in 3 bands). A guess, to be
+   tried: `psmac_display_poll` now converts no band while the floppy is in use (an IWM access in the last 5 ms),
+   never while the IWM writes, and while it reads only for 25 ms once a second; the report counts the waits.
+   Floppy test 11. The owner can also try `mac.console=hdmi` (no second screen) with any kernel.
