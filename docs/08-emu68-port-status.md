@@ -8319,3 +8319,31 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    System 7.1 has other code at the matching place ($8BC behind its own driver read), so what made the call on
    the SE is not in a clean System 7.1 with Aurora68's extensions as the testbed has them, or sits elsewhere
    there. Not found yet. Next on the SE: the same mount with extensions off.
+   **It is QuickTime.** With extensions off the copy and the erase work, and the trace shows the Close closing
+   and no read at an impossible position. Taking extensions out by halves went wrong once (below, item 169's
+   first paragraph), so the culprit was looked for in the trace instead: with extensions on, code at $0026F156
+   reads the floppy's block 0 from the driver as the disk mounts, which neither the testbed nor the
+   extensions-off start does, and the bad call's return address lies beside a table of some hundred pointers
+   into that same code. Reading every mounted volume's boot block is QuickTime 2.x's AutoPlay. The owner then
+   took QuickTime 2.5.1 out of the Extensions folder: a file copied onto the One-Sided disk. So on this
+   machine the Finder cannot write to an MFS (400K, One-Sided) floppy while QuickTime 2.5.1 is loaded; reading
+   it, and writing it through the File Manager from a program in the system heap (the Agent), work with it
+   loaded. Whether a real Macintosh with QuickTime 2.x does the same is not shown here (users of System 7.5.3
+   and 7.5.5, which carry QuickTime 2.x, report the Finder's -2 and -3 on 400K disks), nor whether turning
+   QuickTime's AutoPlay off is enough. 800K and other HFS disks are not affected. The floppy drive, its driver
+   and the kernel's floppy code were never at fault in this item.
+169. **Two ways the Mac stopped during that search, both ours (30 November 2026).** (a) With the file "Lagoon
+   EtherTalk" out of the Extensions folder the Mac hung at the Finder's start, the menu bar empty, also with
+   extensions off: the 68k at one address in the system heap ($00054A54) at full speed, interrupts and the
+   pointer alive, no SCC access. AppleTalk is set to that connection file; without it the start does not get
+   past whatever replaces it on this machine. Not looked into further; the file was put back with hfsutils on
+   the card's image. A missing connection file must not hang the Mac: open. (b) A start with the One-Sided
+   floppy in the drive ended with the 68k stopped for good: `Unhandled page fault ... read from
+   0xbad0bad0bad0bad0`, 68k PC $07FC2736 (the Finder). An invalid address read by the 68k is answered with
+   $BAD0BAD0 (the bus's hole), but the answer was 64 bits wide whatever the size of the read, and the abort
+   handler puts all of it into the register; the Finder then followed that register as a pointer, an address
+   above 4 GiB that `psmac_bus_read` declines, and a declined fault stops the core. Now a read of four bytes or
+   fewer is answered with 32 bits, and an address whose upper half is $BAD0BAD0 is taken by its lower half, in
+   reads and writes: following such a pointer is one more read of nothing, as on the bus. Checked in the
+   testbed (the solo board to the Finder, the MFS volume mounted); the case itself needs a program that follows
+   a bad pointer.
