@@ -8283,3 +8283,11 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    on the SE needs something the testbed's volume lacks: the floppy drive itself (the Finder treats a disk that
    can be ejected differently), the file both people tried ("Write Sample"), or an extension on that Mac. Next,
    on the owner's SE: the same copy with extensions off, and with another file.
+   To see it rather than guess, the kernel now follows the File Manager's calls on a floppy
+   (`psmac_crash.c`, `fst_record`: M68K_Exception hands over the A-line traps Open, OpenRF, Close, Read, Write,
+   Create, Delete, Rename, Get/SetFileInfo, Allocate, Get/SetEOF, SetFPos, FlushVol, Mount, Unmount, Eject and
+   HFSDispatch; those on a volume in drive 1 or 2, or on a file of one, are kept with their parameter block's
+   fields, the program in front, and the result read from the block at the first trap after the call). The
+   heartbeat prints each once as `[MAC:FS]` lines. `mac.fstrace=off` leaves it; `mac.fstrace=all` takes every
+   volume but the startup one (the testbed, which has no floppy: there it shows the Finder open the MFS
+   volume's Desktop file read-only, close it, and open it again for writing). Branch `floppy-400k` only.

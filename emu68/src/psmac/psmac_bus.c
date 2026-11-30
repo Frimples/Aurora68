@@ -1103,6 +1103,7 @@ void psmac_service_core(void)
                 w->again = 0; w->deepest = 0;
             }
             psmac_se_report();
+            { extern void psmac_fstrace_report(void); psmac_fstrace_report(); }
             if (psmac_board_se && !psmac_board_solo) iwm_stall_report();
             bw_report();
             { extern void alice_net_report(void); alice_net_report(); }
