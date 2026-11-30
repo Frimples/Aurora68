@@ -8178,3 +8178,18 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    that points at the disk (old high-density disks), not at the timing. Not yet shown: whether the retried
    reads on the one disk that formats (about one sector in forty in its verify) are the disk too; an Erase
    Disk of that disk with this kernel reads all 1,600 sectors and will say.
+   That Erase Disk (the same kernel, the disk that formats): 2,606,055 bytes written in 1,794 runs, none
+   late; 6,530 address fields, all good; 3,589 data fields, 3,480 whole with every nibble a code. The other 109
+   (the driver counted 108 retries, -72) are the same thing each time: a burst of values that are no code
+   (1,278 in all, about twelve a field) and the end marks four to seven nibbles early (after 697 to 700
+   instead of 704), with no nibble over 26 us after the one before in them. A read that this kernel served
+   late would lose one nibble and show as one gap of about 32 us with every value still a code; a field that
+   comes back shorter, with values that are no code and every nibble in time, is the signal off the disk: the
+   IWM frames a nibble from its first 1 bit, so a weak stretch of the track gives stretched and wrong
+   nibbles. The fifteen nibbles over 26 us all sit at nibble 702 of such a field, in the driver's error path
+   ($4086D418, $4086D444), after it has given the field up. So the reads are whole wherever the disk is, the
+   retries are the disk's own bad places (which the Finder verifies again and sets aside), and of four old
+   high-density disks one formats. The work of items 153 to 167 goes into main with this. Left over, not
+   needed for the floppy to work: the report still prints the counters of the driver the SE never runs (the
+   delay routine, the SCC's RR3 pair) and a gap count between polls that this item shows to be mostly the
+   pause between sectors.
