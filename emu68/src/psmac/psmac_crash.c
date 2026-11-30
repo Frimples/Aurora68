@@ -131,6 +131,7 @@ static void fst_record(const struct psmac_crash_args *a, uint16_t tw)
     }
     if ((tw & 0xf800) != 0xa000 || !psmac_fstrace_on) return;
     if (!(n < 0x20 && ((0x008fff3fu >> n) & 1)) && n != 0x44 && n != 0x60) return;
+    if (n == 0x60 && (a->regs[0] & 0xffff) == 48) return;   // GetVolParms: the Finder asks every few seconds
     if (!pb || (pb & mask) >= 0x40000000u) return;
     pb &= mask;
     int16_t vref = (int16_t)fst_w(pb + 22), ref = (int16_t)fst_w(pb + 24);

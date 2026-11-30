@@ -1103,7 +1103,13 @@ void psmac_service_core(void)
                 w->again = 0; w->deepest = 0;
             }
             psmac_se_report();
-            { extern void psmac_fstrace_report(void); psmac_fstrace_report(); }
+            {   // the floppy's File Manager calls are events, not a report: kept with the lines a saved log holds from the start
+                extern void psmac_fstrace_report(void);
+                int was = hb_printing;
+                hb_printing = 0;
+                psmac_fstrace_report();
+                hb_printing = was;
+            }
             if (psmac_board_se && !psmac_board_solo) iwm_stall_report();
             bw_report();
             { extern void alice_net_report(void); alice_net_report(); }
