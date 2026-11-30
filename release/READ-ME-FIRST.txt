@@ -4,7 +4,7 @@ Aurora68 - read me first (the version is in RELEASE-NOTES.md)
 What this is
 ------------
 Aurora68 puts a Raspberry Pi in a Macintosh SE's 68000 socket on a classic PiStorm board and
-runs the Macintosh IIci ROM on it: a 68040 to the Mac, memory on the Pi, a second screen on
+runs the Macintosh IIci ROM on it: a 68030 as far as Mac software can tell, memory on the Pi, a second screen on
 the Pi's HDMI, disks on the Pi, WiFi, and the SE's own screen, keyboard, mouse, SCSI and
 floppy kept. 0.3 is the first build meant for the hardware: a classic PiStorm (the DIP-64
 board with the EPM240 CPLD, stock firmware) and a Raspberry Pi 3A+, Zero 2 W, 3B or 3B+

@@ -4,7 +4,7 @@ The short version is the README at the top of the repository. This guide has eve
 the card set-up by hand, every `cmdline.txt` option, disks, the remote control, Setup and Recovery, the hardware.
 
 An Emu68-based accelerator and expansion for the Macintosh SE (and, in the testbed so far, the
-Macintosh Plus, 512Ke, 512K and 128K): a Raspberry Pi in the 68000 socket presents a 68040, runs Apple's Macintosh IIci ROM, keeps the SE's own screen, keyboard,
+Macintosh Plus, 512Ke, 512K and 128K): a Raspberry Pi in the 68000 socket emulates the processor (a 68040 core that Mac software sees as a 68030 with a 68882), runs Apple's Macintosh IIci ROM, keeps the SE's own screen, keyboard,
 mouse, floppy and SCSI chip working, and adds memory, disk images from the SD card, Ethernet,
 WiFi and Bluetooth through a NuBus card that exists only in software.
 
