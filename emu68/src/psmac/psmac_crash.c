@@ -180,6 +180,19 @@ static void fst_record(const struct psmac_crash_args *a, uint16_t tw)
             kprintf(" | PB");
             for (uint32_t k = 0; k < 13; k++) kprintf(" %08x", fst_l(pb + 4 * k));
             kprintf("\n");
+            // the code around the callers in RAM (the first return addresses on both stacks that are neither ROM nor
+            // above the system heap's reach), so it can be matched against the extensions' own files
+            for (int st = 0; st < 2; st++) {
+                uint32_t sp = a->regs[st ? 14 : 15] & mask, shown = 0;
+                for (uint32_t k = 0; k < 24 && shown < 3; k++) {
+                    uint32_t ra = fst_l(sp + 4 * k);
+                    if (ra < 0x2000 || ra >= 0x00400000u || (ra & 1)) continue;
+                    shown++;
+                    kprintf("[MAC:FS] code at %08x (%s stack +%u), from 320 bytes before:", ra, st ? "A6" : "A7", 4 * k);
+                    for (uint32_t j = 0; j < 112; j++) kprintf(" %08x", fst_l((ra & ~3u) - 320 + 4 * j));
+                    kprintf("\n");
+                }
+            }
         }
     }
     if (to_driver) {
