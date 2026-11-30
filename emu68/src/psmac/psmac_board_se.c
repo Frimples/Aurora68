@@ -2705,6 +2705,8 @@ static void iwm_report(void)
     if (via_pa_cached || via_pa_wskip || scc_rr3_cached || via15_delay.n) {
         uint32_t f = ticks_ns(via15_delay.first), mn = ticks_ns(via15_delay.min), mx = ticks_ns(via15_delay.max);
         uint32_t av = via15_delay.n ? ticks_ns(via15_delay.sum / via15_delay.n) : 0;
+        { extern uint32_t psmac_bus_floppy_turns(void); static uint32_t ft_last; uint32_t ft = psmac_bus_floppy_turns();
+          if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
         kprintf("[PSMAC:IWM]   answered here while the floppy is in use: VIA port A reads %u, its writes not sent (no pin "
                 "changed) %u, SCC RR3 after a pointer 3 %u, SCC control reads while writing %u | the ROM's delay routine "
                 "($4086FDDC, 17 reads and write-backs of port A): %u times, the first %u.%u us, %u.%u-%u.%u, %u.%u on average "

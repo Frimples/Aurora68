@@ -8066,3 +8066,15 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    its latch (PA5 when DDRA has it as an output) and only a write of DDRA puts the copy out of date, so the
    track's first reads of port A are answered here like the rest. Built, the host test run (19 checks); not run
    in the MAME SE. Floppy test 8.
+160. **Inside a sector the service core serves the floppy and nothing else (30 November 2026).** The owner's SE
+   with item 159's kernel (floppy test 8): 147,182 bytes in 13 runs of a format, 146,953 under 8 us, no VIA
+   access of the wire in any byte, 11 runs clean and two ended by an underrun. The two late bytes: one poll of
+   the IWM of 8.4 us (2 as a rule) and the byte's posted write 3.5 us behind it (0.3 as a rule), 14.9 us in all:
+   the service core not taking a request for some microseconds, twice running. Between requests a turn of its
+   loop passes on up to 16 characters of the log (`con_drain`: the HDMI console and the log's ring once
+   Bluetooth has the PL011), looks at the heartbeat, the 68k's PC, the crash record, the screen's rows and the
+   speaker; a line logged by another core during a track (the WiFi's roam attempts, Bluetooth's interval
+   requests) is several such turns in a row. Which errand it was is inferred, not measured. Now, while a byte was
+   written or a nibble read in the last 100 us (`psmac_se_iwm_stream`), a turn serves a waiting request and does
+   nothing else; everything waits for the gap between sectors (a sector lasts 12 ms, a format's track 0.2 s).
+   The log counts those turns. Built, the host test run; not run in the MAME SE. Floppy test 9.

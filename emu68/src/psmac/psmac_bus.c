@@ -734,6 +734,8 @@ static uint8_t errand_at(uint64_t t)              /* the errand running at t */
 }
 static struct { uint32_t served, stalls[PSMAC_ERR_N], sector[PSMAC_ERR_N], longest_ns; uint8_t longest_e; } iwm_st, iwm_st_last;
 int psmac_se_iwm_stream(uint64_t t), psmac_se_floppy_busy(void), psmac_se_iwm_writing(void);   /* psmac_board_se.c */
+static uint32_t floppy_turns;                 /* turns of the service loop that only served the floppy (item 160) */
+uint32_t psmac_bus_floppy_turns(void) { return floppy_turns; }
 // every IWM request's wait for the service core and the errand then, for core 0's write figures (psmac_board_se.c)
 volatile uint32_t psmac_iwm_req_wait_ns;
 volatile uint8_t psmac_iwm_req_errand;
@@ -895,6 +897,19 @@ void psmac_service_core(void)
             turn_t0 = tn; turn_served = 0;
         }
         psmac_errand(PSMAC_ERR_LOOP);
+        /* Inside a sector or a track of the floppy (a byte written or a nibble read in the last 100 us) this core
+           serves the Mac's bus cycles and nothing else: the log's characters, the screen, the speaker and every
+           other errand of a turn wait for the gap between sectors. On the owner's SE the last two late bytes of a
+           format (13 tracks, 147,182 bytes) each had one poll of the IWM held up 6 us and the byte's write 3 us
+           behind it: two turns of this loop with something of its own to do (docs/08 item 160). */
+        if (psmac_board_se && psmac_se_iwm_stream(cnt_now())) {
+            if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) == SLOT_REQ) {
+                serve_request();
+                turn_served = 1;
+            }
+            floppy_turns++;
+            continue;
+        }
         con_drain();                              /* the serial log (con_putc), first: the bus's turns below may continue */
         /* the heartbeat waits while the floppy is in use (an IWM access within 5 ms), by one period at most:
            its reports hold the wire for tens of microseconds without the Mac's requests (docs/08 item 146) */
