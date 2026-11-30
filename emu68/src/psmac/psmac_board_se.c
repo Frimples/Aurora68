@@ -857,17 +857,20 @@ static uint32_t psmac_jit_translations(void)
     extern struct M68KState *__m68k_state;
     return __m68k_state ? __m68k_state->JIT_CACHE_MISS : 0;
 }
-// The IIci ROM's floppy write code translated before the 68k starts (30 November 2026, docs/08 item 155). The JIT
+// The IIci ROM's floppy driver translated before the 68k starts (30 November 2026, docs/08 items 155, 166). The JIT
 // translates a block the first time the 68k reaches it, tens of microseconds on the Pi; inside a sector, with an
-// IWM byte due every 16 us, that spoils the sector (a tester's Floppy Emu: "Incomplete Write", every byte over 32 us
-// in the first writes after start-up). So the sector writer, the track writer of a format and the delay between
-// sectors are translated at every instruction of theirs once, at start; ROM blocks are never re-checked by CRC
+// IWM byte due every 16 us, or between a sector's address field and its data, that spoils the sector (a tester's
+// Floppy Emu: "Incomplete Write"; the owner's SE: the first sector read after a format -71, no data mark in 48
+// nibbles, and the first sector write -74, ten translations in its 717 bytes). So every instruction of the driver
+// the SE runs (the IWM one, $4086C3F8-$4086EE26: its request code, the seeks, the address field's and the sector's
+// readers, the sector writer, the track writer) is translated once, at start; ROM blocks are never re-checked by CRC
 // (M68K_VerifyUnit's quick path), so they stay valid for the whole run. mac.iwmprewarm=off leaves it.
 uint32_t psmac_iwm_prewarmed;
 // docs/08 item 163: the 68k code core 0 translated while the floppy was in use (an IWM access in the last 5 ms): each
 // costs tens of microseconds between two bytes, so the report names the first addresses and the prewarm can take them in
-#define IWM_JM_N 40
-static uint32_t iwm_jm_pc[IWM_JM_N], iwm_jm_n, iwm_jm_all;
+#define IWM_JM_N 16
+#define IWM_JM_L 24
+static uint32_t iwm_jm_pc[IWM_JM_N], iwm_jm_n, iwm_jm_all, iwm_jm_last[IWM_JM_L];
 int psmac_se_floppy_busy(void);
 int psmac_se_iwm_stream(uint64_t t);
 void psmac_se_jit_miss(uint32_t pc)
@@ -875,6 +878,7 @@ void psmac_se_jit_miss(uint32_t pc)
     if (!psmac_board_se || psmac_board_solo || !iwm_100us || !psmac_se_iwm_stream(asc_now())) {
         return;                                  // only inside a sector or a track (the ROM's start-up tests fill a 5 ms window)
     }
+    iwm_jm_last[iwm_jm_all % IWM_JM_L] = pc;     // the latest ones as well: the first are the ROM's start-up tests
     iwm_jm_all++;
     if (iwm_jm_n < IWM_JM_N) {
         iwm_jm_pc[iwm_jm_n++] = pc;
@@ -882,12 +886,17 @@ void psmac_se_jit_miss(uint32_t pc)
 }
 void psmac_se_iwm_prewarm(void)
 {
+    // the driver's code without its tables (icons, nibble tables, marks, offsets), found by following its branches
+    // from the entry points and the addresses the logs named; each range is in step from its first instruction
     static const uint32_t ranges[][2] = {
-        { 0x4086E810u, 0x4086E8F8u },            // the track writer (Initialize)
-        // the delay between sectors, the code that reads a sector's address field and calls the reader or the
-        // writer ($4086FDF2-$4086FF7E: the owner's first sector writes met its translation, 183 us between the
-        // address field and the write, docs/08 item 163), the reader, the sector writer ($40870274-$40870346 its loop)
-        { 0x4086FDDCu, 0x408703EEu },
+        { 0x4086C3F8u, 0x4086C658u }, { 0x4086C68Eu, 0x4086C842u }, { 0x4086C86Au, 0x4086C8DAu },
+        { 0x4086C9DCu, 0x4086C9E0u }, { 0x4086CA2Au, 0x4086CB62u }, { 0x4086CB64u, 0x4086CB7Cu },
+        { 0x4086CBAEu, 0x4086CD62u }, { 0x4086CD78u, 0x4086CE3Cu }, { 0x4086CE52u, 0x4086D3D2u },
+        { 0x4086D3D6u, 0x4086D8EAu }, { 0x4086E01Eu, 0x4086E0C8u }, { 0x4086E102u, 0x4086E260u },
+        { 0x4086E266u, 0x4086E458u },            // the sector reader (its data mark within 48 nibbles of the address field)
+        { 0x4086E4CAu, 0x4086E626u },            // the sector writer
+        { 0x4086E682u, 0x4086EC1Au },            // the track writer of a format among it
+        { 0x4086EC6Au, 0x4086ECFEu }, { 0x4086ED08u, 0x4086EE18u }, { 0x4086EE1Cu, 0x4086EE26u },
     };
     extern int psmac_mmu_full;
     extern const char *psmac_option(const char *);
@@ -895,10 +904,11 @@ void psmac_se_iwm_prewarm(void)
     if (!psmac_board_se || psmac_mmu_full || (o && o[0] == 'o' && o[1] == 'f')) {
         return;
     }
-    // the IIci ROM's code where the ranges say: the sector writer's sync byte and the delay's first instructions
-    volatile const uint16_t *w1 = (const uint16_t *)(uintptr_t)0x4087026Eu, *w2 = (const uint16_t *)(uintptr_t)0x4086FDDCu;
-    if (w1[0] != 0x117C || w1[1] != 0x00AA || w1[2] != 0x0400 || w2[0] != 0x2F0A || w2[1] != 0x2478) {
-        kprintf("[PSMAC:SE] floppy: not the IIci ROM's write code where expected: not translated ahead\n");
+    // the IIci ROM's code where the ranges say: the first instructions of the address field's reader and of the
+    // sector writer
+    volatile const uint16_t *w1 = (const uint16_t *)(uintptr_t)0x4086E18Cu, *w2 = (const uint16_t *)(uintptr_t)0x4086E4E0u;
+    if (w1[0] != 0x7603 || w1[1] != 0x343C || w1[2] != 0x023F || w2[0] != 0x21DF || w2[1] != 0x0124) {
+        kprintf("[PSMAC:SE] floppy: not the IIci ROM's floppy driver where expected: not translated ahead\n");
         return;
     }
     struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr);
@@ -915,7 +925,7 @@ void psmac_se_iwm_prewarm(void)
             pc += 2u * (uint32_t)len;
         }
     }
-    kprintf("[PSMAC:SE] floppy: the ROM's write code translated before the start (%u blocks; mac.iwmprewarm=off "
+    kprintf("[PSMAC:SE] floppy: the ROM's floppy driver translated before the start (%u blocks; mac.iwmprewarm=off "
             "leaves it)\n", psmac_iwm_prewarmed);
 }
 // A written byte's bus accesses by kind and the time core 0 spent in each (from the data abort's call into this file
@@ -2787,6 +2797,13 @@ static void iwm_report(void)
             kprintf("[PSMAC:IWM]   68k code translated inside a sector or a track: %u blocks so far; the first at", iwm_jm_all);
             for (uint32_t j = 0; j < iwm_jm_n; j++) {
                 kprintf(" %08x", iwm_jm_pc[j]);
+            }
+            if (iwm_jm_all > IWM_JM_N) {
+                uint32_t n = iwm_jm_all - IWM_JM_N < IWM_JM_L ? iwm_jm_all - IWM_JM_N : IWM_JM_L;
+                kprintf("; the latest");
+                for (uint32_t j = iwm_jm_all - n; j < iwm_jm_all; j++) {
+                    kprintf(" %08x", iwm_jm_last[j % IWM_JM_L]);
+                }
             }
             kprintf("\n");
         }

@@ -8135,3 +8135,20 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    list now counts only blocks translated inside a sector or a track.) Neither the SCC's RR3 pair nor the delay
    routine was seen once in this run or the one before, so the reads of a format's verify go through code that
    uses neither: which, is not yet known. Floppy test 14 (with item 164's faster read loop).
+166. **The driver the SE runs is a different one: all of it translated ahead (30 November 2026).** Floppy test 14
+   on the owner's SE: the 160 tracks of a format written with no late byte (1,434,477 bytes), and the format
+   itself ended without error (its per-track check sets DskErr to -83 for a moment and clears it: seen 80 times,
+   once a cylinder, not a failure). What failed came after: the first sector read, -71 (no data mark within 48
+   nibbles of the address field), and then the first sector write, -74, with ten bytes of 20 to 62 us in its 717,
+   each with a JIT translation in it, and 181 us without one bus access between the address field and the first
+   byte. Both are a routine's first use. The translation ahead of items 155 and 163 covered the wrong code: the
+   IIci ROM holds more than one floppy driver, and the routines analysed there ($4086FDDC-$408703EE: the delay
+   routine with its seventeen port A accesses, the SCC RR3 polls) belong to one the SE never runs, which is why
+   their counters stayed at 0 in every log. The SE's IWM routines are these: the address field's reader at
+   $4086E18C (errors -66, -67, -69, -70), the sector reader at $4086E27C (-71, -72), the sector writer at
+   $4086E4E0 (-74 from the handshake register's underrun bit after the last byte), the track writer at
+   $4086E81E; their loops poll the IWM, read VIA port A (PA7, the SCC's request line) and read the SCC's data
+   when it asks. The translation ahead now takes every instruction of that driver, $4086C3F8-$4086EE26 without
+   its tables (eighteen ranges, 2,697 blocks, about 2.2 MB of the 64 MB cache, found by following the branches
+   from the driver's entry points and the addresses the logs named), and no longer the unused one. The report
+   names the latest blocks translated inside a sector as well as the first. Floppy test 15.
