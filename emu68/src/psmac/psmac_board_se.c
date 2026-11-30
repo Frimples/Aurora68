@@ -1083,21 +1083,6 @@ static void iwm_tr_keep(uint64_t t, uint32_t work_ns)
     iwm_tr_kept[q].n = n;
     iwm_tr_kept_n = q + 1;
 }
-static void iwm_tr_print(void)
-{
-    static const char kc[] = "PDSVOL";              // IWM poll, IWM data, SCC, VIA on the wire, other, answered here
-    for (uint32_t q = 0; q < iwm_tr_kept_n; q++) {  // in every report: a log saved later still has them
-        kprintf("[PSMAC:IWM]   late byte %u (%u.%u us of work): core 0's accesses before it, each as start>end in us "
-                "before the byte's write (P poll, D data, V VIA on the wire, S SCC, L answered here, O other):", q + 1,
-                iwm_tr_kept[q].work_ns / 1000, iwm_tr_kept[q].work_ns % 1000 / 100);
-        for (uint32_t j = 0; j < iwm_tr_kept[q].n; j++) {
-            int32_t a = -iwm_tr_kept[q].e[j].a, b = -iwm_tr_kept[q].e[j].b;
-            kprintf(" %c%d.%d>%d.%d", kc[iwm_tr_kept[q].e[j].k < 6 ? iwm_tr_kept[q].e[j].k : 4], a / 10, a % 10, b / 10,
-                    b % 10);
-        }
-        kprintf("\n");
-    }
-}
 static void iwm_w_data(uint64_t t)
 {
     iwm_w.bytes++;
@@ -2670,6 +2655,21 @@ void psmac_se_options(const char *args)
 
 /* the heartbeat, while the floppy is in use: the IWM's figures of the last five seconds (iwm_access), the
    driver's own error count and last error, the 400K drive's speed */
+static void iwm_tr_print(void)
+{
+    static const char kc[] = "PDSVOL";              // IWM poll, IWM data, SCC, VIA on the wire, other, answered here
+    for (uint32_t q = 0; q < iwm_tr_kept_n; q++) {  // in every report: a log saved later still has them
+        kprintf("[PSMAC:IWM]   late byte %u (%u.%u us of work): core 0's accesses before it, each as start>end in us "
+                "before the byte's write (P poll, D data, V VIA on the wire, S SCC, L answered here, O other):", q + 1,
+                iwm_tr_kept[q].work_ns / 1000, iwm_tr_kept[q].work_ns % 1000 / 100);
+        for (uint32_t j = 0; j < iwm_tr_kept[q].n; j++) {
+            int32_t a = -iwm_tr_kept[q].e[j].a, b = -iwm_tr_kept[q].e[j].b;
+            kprintf(" %c%d.%d>%d.%d", kc[iwm_tr_kept[q].e[j].k < 6 ? iwm_tr_kept[q].e[j].k : 4], a / 10, a % 10, b / 10,
+                    b % 10);
+        }
+        kprintf("\n");
+    }
+}
 static void iwm_report(void)
 {
     static struct { uint32_t acc, reads, nibs, waits, sp_n, spn_n; uint64_t wait_t, sp_t, spn_t, rt_t; } last;
