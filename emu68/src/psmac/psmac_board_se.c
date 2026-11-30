@@ -1393,7 +1393,9 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
                     local_writes++;
                     iwm_k_local = 1;
                     trace("VIA", 1, addr, se, size, d);
-                    e_period(t0);
+                    if (via15_run >= 2) {
+                        e_period(t0);
+                    }
                     return 1;
                 }
             }
@@ -1459,7 +1461,9 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
                     via_pa_t = now;
                 }
                 trace("VIA", 0, addr, se, size, r);
-                e_period(now);
+                if (via15_run >= 2) {             // the delay routine alone keeps the E period (item 164)
+                    e_period(now);
+                }
             } else {
                 uint32_t raw = psmac_wire_read(se, 1) & 0xff;
                 via_pa_raw = (uint8_t)raw;

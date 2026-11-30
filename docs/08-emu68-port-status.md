@@ -8111,3 +8111,16 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    it is not known (the System may run code of its own between the two), so `M68K_GetTranslationUnit` now tells
    the board layer of every block translated while the floppy is in use, and the report lists the first forty
    addresses. Built, host test run; not run in the MAME SE. Floppy test 12.
+164. **Without the HDMI screen the writes have room to spare; the read loop polls faster (30 November 2026).** The
+   owner's SE, item 162's kernel with `mac.console=hdmi` (no second screen, no frame converted): 435,858 bytes in
+   41 runs, none late, no underrun, the longest byte's work 5.8 us of 16 (15.0 with the 2560 by 1440 screen
+   and its conversion held back only while the floppy is in use). So the slow stretches of item 162 are the
+   HDMI conversion's. That format ended early all the same, on the read side: the driver's errors -67 nine times
+   (no address mark), -69 four times (address checksum), -82 four times (sector 0 not found after a track was
+   written), 81 retries. Not explained: the written tracks themselves had no late byte. Two candidates. The
+   disks are high-density ones in an 800K drive, whose write current is too weak for that coating: a real SE can
+   fail to verify such a format too. And the read loop: each of its turns is a read and a write-back of port A
+   and a read of the IWM, and item 157 made each port A access last an E period (1.28 us), which the delay
+   routine needs and the read loop does not: 2.6 us of every turn for nothing. Now only the third and later
+   register-15 accesses in a row are held to the E period (the delay routine's 34), so a turn of the read loop is
+   about 3 us shorter. Floppy test 13.
