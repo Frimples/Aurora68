@@ -1398,6 +1398,9 @@ uint64_t psmac_fault_pc, psmac_fault_a7;   /* JIT's 68k PC (block granularity) a
 int psmac_bus_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if ((far >> 32) == 1 || (far >> 32) == 0xffffffff) far &= 0xffffffff;
+    // a pointer that is itself the answer of an invalid read (docs/08 item 169): the 68k's own 32 bits of it, so that
+    // following it is one more read of nothing and not a fault this layer declines, which stops the 68k for good
+    if ((far >> 32) == 0xbad0bad0u) far &= 0xffffffff;
     if (far >> 32) return 0;
     if (in_periph_window(far) && emu68_own_fault()) {
         volatile uint8_t *p = (volatile uint8_t *)periph_own(far);
@@ -1496,6 +1499,9 @@ int psmac_bus_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 int psmac_bus_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
     if ((far >> 32) == 1 || (far >> 32) == 0xffffffff) far &= 0xffffffff;
+    // a pointer that is itself the answer of an invalid read (docs/08 item 169): the 68k's own 32 bits of it, so that
+    // following it is one more read of nothing and not a fault this layer declines, which stops the 68k for good
+    if ((far >> 32) == 0xbad0bad0u) far &= 0xffffffff;
     if (far >> 32) return 0;
     if (in_periph_window(far) && emu68_own_fault()) {
         volatile uint8_t *p = (volatile uint8_t *)periph_own(far);
@@ -1504,7 +1510,7 @@ int psmac_bus_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
     }
     { int valid; uint32_t phys = psmac_mmu_l2p((uint32_t)far, &valid);
       if (trace_left) { trace_left--; kprintf("[PSMAC:BUS] R%d %08x (phys %08x%s)\n", size, (uint32_t)far, phys, valid ? "" : " INVALID"); }
-      if (!valid) { *value = 0xBAD0BAD0BAD0BAD0ull; if (value2) *value2 = *value; return 1; }
+      if (!valid) { *value = size > 4 ? 0xBAD0BAD0BAD0BAD0ull : 0xBAD0BAD0u; if (value2) *value2 = *value; return 1; }   /* 32 bits for a 68k long: a register loaded with it stays a 68k address (item 169) */
       far = phys; }
     {   extern int psmac_mmu_full;
         extern int psmac_mmu_ram_access(uint32_t pa, int size, uint64_t *v, uint64_t *v2, int write);
