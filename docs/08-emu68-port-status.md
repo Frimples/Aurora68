@@ -8250,3 +8250,17 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    -63 (and once at the first -65, which shows the records are read right): the drive, the request's offset and
    block, and both drive records (track, write-protect, disk in place, installed, two-sided, MFM; SonyVars at $134,
    the records at +$4A and +$8C by the driver's table at $4086D3D0). Branch `floppy-400k`.
+   The owner's SE with a disk erased One-Sided showed the same (the Finder's -3, then -2), and the kernel's list
+   of the driver's requests (the DCE's queue head, followed between sectors) shows what the driver refused: after
+   writes of blocks 4, 2 and 3 and a read and write of block 4, a read of 512 bytes at byte 2,953,835,008
+   ($B00FF200). The driver is right to answer -50. The low word is right too: a One-Sided disk is formatted MFS
+   (391 allocation blocks of 1 KB from block 16: "1K in disk, 390K available"), and $F200 is allocation block 54
+   plus 512; the high word, $B00F, is rubbish. So the file system asked for it, with a long whose upper half
+   was never set. Not the floppy: in the testbed an MFS volume made by hand (the solo board, System 7.1, the
+   image as the card's disk) took a 4 KB file through the File Manager and gave it back the same, so MFS writes
+   work on this CPU. And not new: users of real Macs report the Finder's "-2" and "-3" when copying files to
+   400K MFS disks under System 7.5.3 and 7.5.5, with the space taken all the same (68kmla.org, seen in search
+   results only: the site refuses automated reading). A 400K disk formatted HFS (Option held while clicking
+   One-Sided) is the way round; whether that works on the SE is the owner's next test. The head-select idea of
+   the day (the kernel's copy of port A against the chip's) is not needed to explain any of this and was not
+   tested.
