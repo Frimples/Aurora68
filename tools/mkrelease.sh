@@ -52,10 +52,14 @@ cp tools/get-firmware.sh "$OUT/get-firmware.sh"      # the Pi's boot files and e
 mkdir -p "$OUT/patches"; cp rom/patches/iici-368CADFE.delta.json "$OUT/patches/"   # make-container.py patches a stock ROM with this (no assembler needed)
 cp tools/rompatch.py "$OUT/rompatch.py"; cp rom/patches/iici.json "$OUT/patches/"     # the source of that delta, for the record
 cp RELEASE-NOTES.md "$OUT/"
+# Debian m68k for mac.linux= (docs/27): the scripts that build vmlinux and debian.img on a Mac with Docker; no kernel
+# or disk image of ours goes in (each user builds their own, with their own root password)
+mkdir -p "$OUT/linux/patches"; cp tools/linux/Dockerfile tools/linux/aurora68.config tools/linux/*.sh "$OUT/linux/"
+cp tools/linux/patches/*.patch "$OUT/linux/patches/"
 cp emu68/LICENSE "$OUT/LICENSES/Emu68-and-Aurora68-MPL-2.0.txt"
 cp emu68/src/alice/../../COPYING "$OUT/LICENSES/Alice68-modules-GPL-2.0.txt" 2>/dev/null || \
   curl -sSf https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt -o "$OUT/LICENSES/Alice68-modules-GPL-2.0.txt" 2>/dev/null || \
   echo "The Alice68 service modules (emu68/src/alice) are GPL-2.0-only; see https://www.gnu.org/licenses/old-licenses/gpl-2.0.html" > "$OUT/LICENSES/Alice68-modules-GPL-2.0.txt"
-(cd "$OUT" && { sha256sum kernel8.img *.declrom *.txt *.py *.sh Aurora68-Apps.img; find Mac -type f -print0 | sort -z | xargs -0 sha256sum; } > SHA256SUMS)
+(cd "$OUT" && { sha256sum kernel8.img *.declrom *.txt *.py *.sh Aurora68-Apps.img; find Mac linux -type f -print0 | sort -z | xargs -0 sha256sum; } > SHA256SUMS)
 (cd dist && zip -qr "Aurora68-$V.zip" "Aurora68-$V")
 ls -la "dist/Aurora68-$V.zip"; unzip -l "dist/Aurora68-$V.zip" | tail -1

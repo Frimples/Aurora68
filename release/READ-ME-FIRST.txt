@@ -701,6 +701,23 @@ not talking to the CPLD: seating, orientation, or the board's firmware. If the S
 stays blank while the heartbeats show bus traffic, send the log: that is the SE's real timing
 meeting a translation that has only met MAME's. Every finding goes into docs/08 on GitHub.
 
+The SE's floppy drive (new in 0.20)
+----------------------------------
+The SE's own floppy drive formats, reads and writes. The kernel finds the internal drive on either of
+the SE's two internal connectors by itself (mac.sedrive=0 or 1 forces one). While the floppy is in use
+the HDMI picture stands still; it moves again when the floppy pauses. Use 800K (double-density) disks
+where you can: an 800K drive writes high-density disks (two holes) badly, and many will not format.
+
+Debian Linux (experimental, new in 0.20)
+----------------------------------------
+Aurora68 can start a Linux kernel instead of the Macintosh ROM. linux/build-debian-image.sh builds the
+kernel (vmlinux) and a Debian disk (debian.img) on a Mac with OrbStack or Docker Desktop, and writes a
+README.txt with the cmdline.txt line. Copy vmlinux and debian.img to the card's root and add to cmdline.txt:
+  mac.mmu=full mac.linux=vmlinux scsi.disk=debian.img:1 mac.auxnet=on mac.linuxargs="root=/dev/vda rw console=tty0 console=ttyS0"
+Add mac.linuxscreen=hdmi for Linux's console on the HDMI screen. Take mac.linux= out to start the Mac
+again. Linux has frozen after hours of use on one SE; the cause is not yet found. docs/27-linux.md on
+GitHub has the details.
+
 A/UX 3.1.1 (experimental, new in 0.19)
 --------------------------------------
 A/UX 3.1.1 starts on the SE from your own A/UX disk image in the card's root, served as a SCSI disk.

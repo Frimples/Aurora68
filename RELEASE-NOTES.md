@@ -1,5 +1,53 @@
 # Aurora68 release notes
 
+## 0.20 — the SE's floppy works, Debian Linux on the SE (experimental) (30 November 2026)
+
+- **The SE's own floppy drive: format, read and write** (docs/08 items 153 to 167). Before this release a floppy put
+  into the SE spun and nothing more, and an Initialize ended with "Initialization failed". On the owner's SE (800K
+  drive, System 7.1) a disk now formats Two-Sided, verifies, mounts, and takes a file written to it and read back
+  (30 November 2026). What it took:
+  - *The internal drive on either connector.* The SE has two internal floppy connectors and the kernel selected one;
+    it now asks the drive on each before the Mac starts and uses the one that answers (`mac.sedrive=auto`, the
+    default; `0` the upper, `1` the lower). The owner's drive was on the other one.
+  - *Every byte written in time.* An 800K disk takes a byte every 16 microseconds and one late byte spoils the sector
+    or the whole track. Inside a sector the kernel now does nothing but the Mac's bus cycles: no log, no screen
+    rows, no heartbeat; VIA1 port A (which the ROM's floppy loops read before each byte) is answered from the
+    kernel's copy; the IWM's data bytes are posted; the HDMI picture is not converted while the floppy is in use
+    (it stands still and moves again in the pauses).
+  - *The ROM's floppy driver translated before the Mac starts* (`mac.iwmprewarm=`). The JIT translates code the
+    first time it runs, tens of microseconds each time, and in the middle of a sector that was enough. The IIci ROM
+    holds more than one floppy driver; the whole of the one the SE runs (2,697 blocks) is translated at start.
+  - *An unreadable disk asks to be initialized again.* Aurora68's own programs pass a disk event to the system
+    (DIBadMount), so the "This disk is unreadable" dialog appears while one of them is in front.
+  - *The log follows each sector the Mac reads* (`[PSMAC:IWM]` lines): how many were whole, how many lost a byte
+    (the kernel's timing) and how many came back with wrong values with every byte in time (the disk).
+  Over the owner's runs 6.7 million bytes were written and none was late. The disks at hand were old high-density
+  disks, which an 800K drive writes only marginally: one in four formatted, and on that one about one sector read in
+  forty is retried, all of them sectors that came back damaged with every byte in time (the disk's surface). Not
+  yet tried: real 800K disks, an external drive, a Floppy Emu, a 400K drive, the Plus and 512K boards. Kernel and
+  Mac programs.
+- **Debian m68k Linux on the SE, experimental** (docs/27; the branch `linux`, merged on 30 November 2026). With
+  `mac.linux=vmlinux` the kernel starts an m68k Linux kernel directly, without Mac OS, on the emulated 68030 MMU
+  (`mac.mmu=full`), and presents the machine to it as a Macintosh IIci. `linux/build-debian-image.sh` in this
+  release builds the kernel (Linux 7.3.6) and a Debian unstable disk image on a Mac with OrbStack or Docker Desktop.
+  On the owner's SE: Debian to its login prompt; the SE's keyboard and the Pi's USB and Bluetooth keyboards at the
+  console; DHCP, IPv6, SSH and apt over the Pi's WiFi; the disk image as a fast virtio disk (9.7 MB/s read, 2.4 MB/s
+  written, against 1.7 and 0.95 through the SCSI chip); the console on the HDMI screen in colour
+  (`mac.linuxscreen=hdmi`); a random seed from the Pi's hardware generator, so Linux's start does not wait for
+  entropy. **Known:** Linux froze twice on the owner's SE after hours of use; this release catches that freeze
+  where it was seen, recovers when it safely can and records it in the log, but the cause is not found and the
+  catch is not yet tried on the SE (docs/27 sections 11 and 13). Only one screen at a time; `reboot` starts Mac OS.
+  Without `mac.linux=` nothing behaves differently. Kernel and release (`linux/`).
+- **MacMAME 0.28 quits again.** Quitting it hung the Mac with the sound card as the output device: Aurora68 Sound
+  closed the device when a second instance closed, and stopped answering the sound manager while a source was still
+  open. It now counts its instances and keeps answering (docs/08 item 152). Checked on the owner's SE. Mac programs.
+- **`aurora68.py push` takes Macintosh archives** (docs/13): BinHex (`.hqx`) is decoded on the computer and sent as
+  MacBinary, StuffIt and Compact Pro archives are unpacked with `unar` and their folders sent, a file's resource
+  fork and Finder info go with it on macOS (also from AppleDouble `._` files), and dates are the Mac's local time.
+- **A Shut Down is not a crash.** System 7's Shut Down (SysError 42 on a machine without soft power) was recorded as a
+  crash; it is now logged as a shut down and the log is saved to the card.
+- **System 7.6.1** starts from a card image (a tester's report, README).
+
 ## 0.19 — A/UX 3.1.1 on the SE (experimental), the Pi 3A+, pairings that move with the card (28 November 2026)
 
 - **A/UX 3.1.1 on a real Macintosh SE, experimental** (docs/23 to docs/26; the branches `mmu-experimental`, `aux-net`
