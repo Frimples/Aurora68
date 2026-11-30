@@ -8170,3 +8170,11 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    with every nibble in time (the disk), prints the latest bad address fields nibble by nibble, and keeps core
    0's accesses before the first and the latest nibbles that came over 26 us after the one before, with the
    68k block's address. Floppy test 16.
+   Its first log, from a disk whose format stopped after 23 tracks (-67 three times, then -82): 90 address
+   fields seen and 90 good (no end mark out of place, no value that is no code, no bad checksum, no nibble over
+   26 us after the one before); of 22,486 nibbles inside fields one came over 26 us after the one before, the
+   rest within 12 to 22; 250,296 bytes written, none late. So where the track answers, the Mac reads it whole,
+   and the failure is a stretch of a track just written where no address mark comes back in 1,500 nibbles:
+   that points at the disk (old high-density disks), not at the timing. Not yet shown: whether the retried
+   reads on the one disk that formats (about one sector in forty in its verify) are the disk too; an Erase
+   Disk of that disk with this kernel reads all 1,600 sectors and will say.
