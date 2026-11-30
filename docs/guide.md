@@ -150,7 +150,8 @@ is concerned: System 6 and 7 read nothing else.
 | **The floppy drive** | The machine's own drive, reached through the IWM: 800K on the SE, the Plus and the 512Ke, 400K on the 128K and 512K, whose speed the kernel sets zone by zone (`mac.floppyspeed=`); a floppy with a System is the startup disk, as on any Mac. | 0.12 selects the SE's internal drive (before, the kernel left it unselected: docs/08 item 93). Since 25 November 2026 a guard spaces the reads of the IWM (`mac.iwmgap=`) and the heartbeat's `[PSMAC:IWM]` lines measure the floppy on the wire (docs/08 item 146). Not yet verified on real hardware; Aurora68 IO Test and docs/12 have the steps (issue #9). |
 
 **System versions.** Tested: **System 7.1** (also 7.1.2 from the owner's BlueSCSI) and **System 6.0.8**.
-Others are untested. More than 8 MB of memory needs 32-bit addressing (System 7: Memory control panel,
+A tester reports **System 7.6.1** running from a disk image on the card with 128 MB (30 November 2026: About This
+Computer shows 131,072K; it names the machine "Macintosh", not "Macintosh SE"). Others are untested. More than 8 MB of memory needs 32-bit addressing (System 7: Memory control panel,
 On); System 6 is 24-bit and sees 8 MB at most.
 
 **What does not work:** HFS Plus ("Mac OS Extended") and APFS disks (System 7 cannot read them; use FAT32 or
