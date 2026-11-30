@@ -56,6 +56,11 @@
   picture up and draws it again when the region changed, and asks Aurora68 Play 1.8.2 and Aurora68 Video 1.2 to have
   the Mac repaint what it still drew over another window (also in the background). Kernel, Aurora68 Play and Aurora68
   Video; an older Play or Video with the new kernel draws as before.
+- **A program's changed code is always run** (docs/08 item 170). The JIT checks a translated block of the Mac's
+  code against the code itself after the Mac clears its instruction cache, but the check left out the branch that
+  closes a loop: a loop whose end had changed kept its old translation. That is the likeliest reason Octavo once drew
+  Times 11 with wrong letters on its first launch after being copied in. `mac.jitcheck=1` checks every block on every
+  entry (slower) and logs code that changed without a cache flush. Kernel.
 - **MacMAME 0.28 quits again.** Quitting it hung the Mac with the sound card as the output device: Aurora68 Sound
   closed the device when a second instance closed, and stopped answering the sound manager while a source was still
   open. It now counts its instances and keeps answering (docs/08 item 152). Checked on the owner's SE. Mac programs.
