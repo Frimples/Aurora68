@@ -821,16 +821,12 @@ void psmac_display_poll(void)
             allow_t = now;
             was = 0;
         } else {
-            if (psmac_se_iwm_writing()) {
-                floppy_hold = 1;
-            } else if ((int64_t)(now - win_end) < 0) {
-                floppy_hold = 0;
-            } else if (now - allow_t >= hz) {
-                allow_t = now;
-                win_end = now + hz / 40;
-            } else {
-                floppy_hold = 1;
-            }
+            /* no frame at all while the floppy is in use (docs/08 item 165): the 25 ms a second that reads were
+               given until then cost the owner's SE some 300 slow turns of the read loop in one format's verify.
+               The picture moves again whenever the driver pauses for 5 ms (between the chunks of a copy). */
+            floppy_hold = 1;
+            (void)allow_t;
+            (void)win_end;
             if (floppy_hold && !was) {
                 psmac_display_floppy_holds++;
             }

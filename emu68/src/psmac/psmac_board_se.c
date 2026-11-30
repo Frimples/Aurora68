@@ -869,10 +869,11 @@ uint32_t psmac_iwm_prewarmed;
 #define IWM_JM_N 40
 static uint32_t iwm_jm_pc[IWM_JM_N], iwm_jm_n, iwm_jm_all;
 int psmac_se_floppy_busy(void);
+int psmac_se_iwm_stream(uint64_t t);
 void psmac_se_jit_miss(uint32_t pc)
 {
-    if (!psmac_board_se || psmac_board_solo || !psmac_se_floppy_busy()) {
-        return;
+    if (!psmac_board_se || psmac_board_solo || !iwm_100us || !psmac_se_iwm_stream(asc_now())) {
+        return;                                  // only inside a sector or a track (the ROM's start-up tests fill a 5 ms window)
     }
     iwm_jm_all++;
     if (iwm_jm_n < IWM_JM_N) {
@@ -2783,7 +2784,7 @@ static void iwm_report(void)
           if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
         iwm_tr_print();
         if (iwm_jm_all) {                        // in every report once there is one (docs/08 item 163)
-            kprintf("[PSMAC:IWM]   68k code translated while the floppy was in use: %u blocks so far; the first at", iwm_jm_all);
+            kprintf("[PSMAC:IWM]   68k code translated inside a sector or a track: %u blocks so far; the first at", iwm_jm_all);
             for (uint32_t j = 0; j < iwm_jm_n; j++) {
                 kprintf(" %08x", iwm_jm_pc[j]);
             }

@@ -8124,3 +8124,14 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    routine needs and the read loop does not: 2.6 us of every turn for nothing. Now only the third and later
    register-15 accesses in a row are held to the E period (the delay routine's 34), so a turn of the read loop is
    about 3 us shorter. Floppy test 13.
+165. **A format's writes are clean; its reads are not yet (30 November 2026).** The owner's SE with item 163's kernel
+   (floppy test 12, the 2560 by 1440 screen on): 1,562,155 bytes in 172 runs (the 160 tracks and twelve written
+   again), none late, no underrun, nothing translated in a byte, the longest byte's work 14.5 us. The format
+   still failed, in the reads between: -67 five times, -69 seven, -72 twice, -71 once, 130 retries. The gaps
+   between reads of the data register inside a sector: 361 of 14.8 to 20 us in 248,645 nibbles, against 50 in
+   179,946 with `mac.console=hdmi` (item 164): the 25 ms a second that item 162 left the HDMI conversion while
+   the floppy reads. That allowance is gone: no frame while the floppy is in use. (The first forty "blocks
+   translated while the floppy was in use" of item 163 were the ROM's start-up tests, which touch the IWM: the
+   list now counts only blocks translated inside a sector or a track.) Neither the SCC's RR3 pair nor the delay
+   routine was seen once in this run or the one before, so the reads of a format's verify go through code that
+   uses neither: which, is not yet known. Floppy test 14 (with item 164's faster read loop).
