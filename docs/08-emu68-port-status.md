@@ -8291,3 +8291,20 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    heartbeat prints each once as `[MAC:FS]` lines. `mac.fstrace=off` leaves it; `mac.fstrace=all` takes every
    volume but the startup one (the testbed, which has no floppy: there it shows the Finder open the MFS
    volume's Desktop file read-only, close it, and open it again for writing). Branch `floppy-400k` only.
+   The first trace that recorded anything (the first build looked for a floppy's volume by the wrong field of
+   the VCB: the drive number is at +72) changed the picture. On the owner's SE, as the One-Sided floppy mounts,
+   the Finder opens the Desktop file's resource fork (reference 1694), writes a new, empty resource map (16
+   bytes at 0, 30 at 256), closes it, and opens it again for writing: -49, "already open for writing", with
+   1694 as the open path. It then opens it read-only (1788). From there everything follows: the Finder's SetEOF
+   on its read-only Desktop file answers -61 at every copy (and the copy is given up after the new file's
+   SetEOF, before any byte of it is written, and the file deleted), and Unmount fails for the open file, which
+   is the Finder's "open files" at Erase Disk. So the Close leaves the file open, at every mount (the map is
+   written again each time: it never reaches the disk's directory). The testbed does not: the same calls on a
+   fresh MFS volume served as the card's disk end with the file closed and the second open granted, with 16, 64
+   and 128 MiB (the owner's SE has 128, and the Finder's code there is above 16 MiB: not that). Two things said
+   earlier in this item do not hold: the driver's -50 is also what its Status call 6 (the format list) answers
+   a caller that gives it no room, so it need not be a refused read or write, and the "read at byte
+   2,953,835,008" came from the once-a-millisecond look at the driver's queue, which can catch a block being
+   filled in. What makes the Close fail on the floppy is the open question; the trace now also keeps the calls
+   made to the floppy's driver itself (Read, Write, Control and Status to reference -5, with csCode and
+   result) and says of each Close whether the file's control block was seen free afterwards.

@@ -56,7 +56,7 @@ uint32_t M68K_Exception(uint32_t M68k_SR, uint32_t type_and_format, uint32_t, ui
             }
             if (!record && (tw & 0xf800) == 0xa000 && psmac_fstrace_on) {
                 uint32_t n = tw & 0xff;
-                record = (n < 0x20 && ((0x008fff0fu >> n) & 1)) || n == 0x44 || n == 0x60;
+                record = (n < 0x20 && ((0x008fff3fu >> n) & 1)) || n == 0x44 || n == 0x60;   // 4, 5: Control, Status
             }
         }
         else if (vec == 0x2c && globals.fpu_disable &&

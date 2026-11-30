@@ -105,26 +105,46 @@ static int fst_floppy_vcb(uint32_t vcb)
 static void fst_record(const struct psmac_crash_args *a, uint16_t tw)
 {
     uint32_t pb = a->regs[8], n = tw & 0xff, mask = (fst_l(0xcb0) >> 8 & 0xff) ? 0xffffffffu : 0x00ffffffu;
+    static uint32_t close_q, close_left;         // the latest Close: its file's control block looked at for the next
+    if (close_left) {                            // few traps (the first may come from inside the Close itself)
+        uint32_t fb = fst_l(0x34e);
+        close_left--;
+        if (fb && fst[close_q].ref > 0 && !fst_l(fb + (uint32_t)fst[close_q].ref)) {
+            fst[close_q].drv |= 0x40;            // seen free: closed
+            close_left = 0;
+        }
+        if (close_left) psmac_fstrace_pending = 1;   // keep the traps coming
+    }
     if (psmac_fstrace_pending && fst_n) {        // the call before: its result, once its block says it is over (the
         uint32_t q = (fst_n - 1) % FST_N;        // first trap after it, of any kind; a trap made inside the call finds
         int16_t res = (int16_t)fst_w(fst[q].pb + 16);   // ioResult still 1, "in progress", and the next one looks again)
-        if (res <= 0 || ++fst[q].done > 40) {
+        if (fst[q].done == 255) {
+            psmac_fstrace_pending = close_left != 0;
+        } else if (res <= 0 || ++fst[q].done > 40) {
             uint32_t t = fst[q].trap & 0xff;
             fst[q].res = res;
             fst[q].act = fst_l(fst[q].pb + 40);
             if (t == 0 || t == 0xa) fst[q].ref = (int16_t)fst_w(fst[q].pb + 24);   // the reference number Open gave
             fst[q].done = 255;
-            psmac_fstrace_pending = 0;
+            psmac_fstrace_pending = close_left != 0;
         }
     }
     if ((tw & 0xf800) != 0xa000 || !psmac_fstrace_on) return;
-    if (!(n < 0x20 && ((0x008fff0fu >> n) & 1)) && n != 0x44 && n != 0x60) return;
+    if (!(n < 0x20 && ((0x008fff3fu >> n) & 1)) && n != 0x44 && n != 0x60) return;
     if (!pb || (pb & mask) >= 0x40000000u) return;
     pb &= mask;
     int16_t vref = (int16_t)fst_w(pb + 22), ref = (int16_t)fst_w(pb + 24);
     int by_ref = n == 1 || n == 2 || n == 3 || n == 0x10 || n == 0x11 || n == 0x12 || n == 0x44;
-    int drv = 0;
-    if (by_ref) {
+    int drv = 0, to_driver = 0;
+    if (ref < 0 && n >= 2 && n <= 5) {           // a call to a driver: the floppy's (.Sony, -5), or with mac.fstrace=all
+        to_driver = 1;                           // the driver of a volume that is not the startup one
+        if (ref == -5) drv = vref == 2 ? 2 : 1;
+        for (uint32_t v = fst_l(0x358) & mask, k = 0; fst_all && v && k < 16 && !drv; v = fst_l(v) & mask, k++) {
+            if ((int16_t)fst_w(v + 74) == ref && fst_floppy_vcb(v)) drv = fst_floppy_vcb(v);
+        }
+    } else if (n == 4 || n == 5) {
+        return;
+    } else if (by_ref) {
         uint32_t fb = fst_l(0x34e) & mask;
         if (ref > 0 && fb) drv = fst_floppy_vcb(fst_l(fb + (uint32_t)ref + 20) & mask);
     } else {
@@ -138,6 +158,15 @@ static void fst_record(const struct psmac_crash_args *a, uint16_t tw)
     fst[q].pc = a->pc; fst[q].pb = pb; fst[q].d0 = a->regs[0]; fst[q].trap = tw; fst[q].vref = vref; fst[q].ref = ref;
     fst[q].req = fst_l(pb + 36); fst[q].mode = (uint16_t)(n == 0 || n == 0xa ? fst_l(pb + 24) & 0xff : fst_w(pb + 44)); fst[q].off = fst_l(pb + 46);
     fst[q].misc = fst_l(pb + 28); fst[q].done = 0; fst[q].drv = (uint8_t)drv; fst[q].res = 0; fst[q].act = 0;
+    if (n == 1 && !to_driver) {
+        close_q = q;
+        close_left = 600;
+    }
+    if (to_driver) {
+        fst[q].drv |= 0x80;
+        if (n >= 4) fst[q].mode = (uint16_t)fst_w(pb + 26);                 // csCode
+        if (n >= 4) fst[q].off = fst_l(pb + 28);                            // the first long of csParam
+    }
     {   // the application in front (CurApName, $910): whose call it is, when it is not an extension's
         uint32_t w0 = fst_l(0x910), w1 = fst_l(0x914), len = w0 >> 24, k;
         if (len > 7) len = 7;
@@ -186,6 +215,14 @@ void psmac_fstrace_report(void)
     for (uint32_t j = fst_printed, col = 0; j < n; j++, col++) {
         uint32_t q = j % FST_N, t = fst[q].trap & 0xff;
         if (col % 12 == 0) kprintf("%s[MAC:FS] floppy, File Manager calls %u-:", col ? "\n" : "", j + 1);
+        if (fst[q].drv & 0x80) {                 // a call to the driver itself
+            if (t <= 3) kprintf(" drv%s %u@%u m%x =%d act %u", t == 2 ? "Read" : "Write", fst[q].req, fst[q].off, fst[q].mode, fst[q].res, fst[q].act);
+            else kprintf(" drv%s cs%d (%08x) =%d", t == 4 ? "Control" : "Status", (int16_t)fst[q].mode, fst[q].off, fst[q].res);
+            if (fst[q].trap & 0x0400) kprintf(" async");
+            if (fst[q].trap & 0x0200) kprintf(" immed");
+            kprintf(" pc %08x;", fst[q].pc);
+            continue;
+        }
         if (t == 0x60) kprintf(" HFS#%u", fst[q].d0 & 0xffff);
         else if (t == 0x44) kprintf(" SetFPos");
         else kprintf(" %s", t < 0x18 && nm[t] ? nm[t] : "?");
@@ -200,7 +237,8 @@ void psmac_fstrace_report(void)
         kprintf(" =%d", fst[q].res);
         if (t == 0 || t == 0xa) kprintf(" r%d", fst[q].ref);
         if (t == 2 || t == 3 || t == 0x10) kprintf(" act %u", fst[q].act);
-        kprintf(" pc %08x %s d%u;", fst[q].pc, fst[q].app, fst[q].drv);
+        if (t == 1) kprintf(fst[q].drv & 0x40 ? " (closed)" : " STILL OPEN");
+        kprintf(" pc %08x %s d%u;", fst[q].pc, fst[q].app, fst[q].drv & 0x3f);
     }
     kprintf("\n");
     fst_printed = n;
