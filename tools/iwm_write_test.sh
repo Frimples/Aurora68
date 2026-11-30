@@ -11,3 +11,8 @@ sed -n '/^#define IWM_W_HIST/,/^static uint32_t iwm_access(/p' "$ROOT/emu68/src/
     | sed '$d' | grep -v '^static uint32_t ticks_ns(uint64_t t);$' > "$B/iwm_w_block.h"
 cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function -I "$B" -o "$B/iwm_write_test" "$ROOT/tools/iwm_write_test.c"
 "$B/iwm_write_test"
+# the field decoder (docs/08 item 167): from its code table to the "#define IWM_W_HIST" behind it
+sed -n '/^static const uint8_t iwm_gcr62\[64\]/,/^#define IWM_W_HIST/p' "$ROOT/emu68/src/psmac/psmac_board_se.c" \
+    | sed '$d' > "$B/iwm_fd_block.h"
+cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function -I "$B" -o "$B/iwm_fields_test" "$ROOT/tools/iwm_fields_test.c"
+"$B/iwm_fields_test"

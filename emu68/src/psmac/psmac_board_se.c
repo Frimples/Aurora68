@@ -1014,6 +1014,123 @@ static void iwm_k_clear(void)
         iwm_k_gap_t[k] = 0;
     }
 }
+// docs/08 item 167: what the driver's reads of the data register returned, followed here field by field, so a log
+// says of a failed read whether the Mac missed a nibble (the fields' end marks out of place, a long time between two
+// nibbles: this kernel's timing) or read a wrong one (a value that is no code, a bad checksum with every nibble in
+// time: the disk or the drive). The 6-and-2 code is the one every Apple GCR disk uses.
+static const uint8_t iwm_gcr62[64] = {
+    0x96, 0x97, 0x9a, 0x9b, 0x9d, 0x9e, 0x9f, 0xa6, 0xa7, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb2, 0xb3,
+    0xb4, 0xb5, 0xb6, 0xb7, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xcb, 0xcd, 0xce, 0xcf, 0xd3,
+    0xd6, 0xd7, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe5, 0xe6, 0xe7, 0xe9, 0xea, 0xeb, 0xec,
+    0xed, 0xee, 0xef, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+#define IWM_FD_DATA 704                         /* a data field: the sector, 699 nibbles of data, 4 of checksum */
+#define IWM_FD_BAD 6
+static struct {
+    uint8_t dec[256], ready;                    // a nibble's six bits, 0x80 when it is no code
+    uint8_t st;                                 // 0 looking for a mark, 1 after D5, 2 after D5 AA, 3 an address field, 4 a data field
+    uint8_t inv, lng;                           // this field: nibbles that are no code, nibbles over 26 us after the one before
+    uint16_t pos;
+    uint8_t nib[8];
+    uint16_t iv[8];                             // tenths of a microsecond after the nibble before
+    uint64_t last;
+    uint32_t a_marks, a_ok, a_end, a_inv, a_ck, a_long, a_left;
+    uint32_t d_marks, d_ok, d_end, d_early, d_inv, d_inv_n, d_long, d_long_n, d_left, d_other;
+    uint32_t odd_mark;                          // D5 AA and then neither 96 nor AD
+    uint32_t iv_h[6];                           // inside fields: under 12, 12-14, 14-18, 18-22, 22-26, over 26 us
+    uint32_t early_pos[4], early_n;
+    struct { uint8_t nib[8]; uint16_t iv[8]; uint8_t why; } bad[IWM_FD_BAD];
+    uint32_t bad_n;
+} iwm_fd;
+static void iwm_rg_keep(uint64_t t, uint32_t gap_ns, uint32_t pc, uint32_t where);
+static void iwm_fd_bad(uint8_t why)
+{
+    uint32_t q = iwm_fd.bad_n++ % IWM_FD_BAD;    // the latest ones
+    for (int j = 0; j < 8; j++) {
+        iwm_fd.bad[q].nib[j] = iwm_fd.nib[j];
+        iwm_fd.bad[q].iv[j] = iwm_fd.iv[j];
+    }
+    iwm_fd.bad[q].why = why;
+}
+static void iwm_fd_nibble(uint32_t r, uint64_t t, uint32_t iv_ns)
+{
+    if (!iwm_fd.ready) {
+        for (int j = 0; j < 256; j++) iwm_fd.dec[j] = 0x80;
+        for (int j = 0; j < 64; j++) iwm_fd.dec[iwm_gcr62[j]] = (uint8_t)j;
+        iwm_fd.ready = 1;
+    }
+    r &= 0xff;
+    if (iv_ns > 100000) {                        // the driver stopped reading: a field it was in is left
+        if (iwm_fd.st == 3) iwm_fd.a_left++;
+        if (iwm_fd.st == 4) iwm_fd.d_left++;
+        iwm_fd.st = 0;
+    }
+    iwm_fd.last = t;
+    switch (iwm_fd.st) {
+    case 0:
+        if (r == 0xd5) iwm_fd.st = 1;
+        return;
+    case 1:
+        iwm_fd.st = r == 0xaa ? 2 : r == 0xd5 ? 1 : 0;
+        return;
+    case 2:
+        if (r == 0x96 || r == 0xad) {
+            iwm_fd.st = r == 0x96 ? 3 : 4;
+            iwm_fd.pos = 0; iwm_fd.inv = 0; iwm_fd.lng = 0; iwm_fd.nib[0] = 0;
+            if (r == 0x96) iwm_fd.a_marks++; else iwm_fd.d_marks++;
+        } else {
+            iwm_fd.odd_mark++;
+            iwm_fd.st = r == 0xd5 ? 1 : 0;
+        }
+        return;
+    default:
+        break;
+    }
+    iwm_fd.iv_h[iv_ns < 12000 ? 0 : iv_ns < 14000 ? 1 : iv_ns < 18000 ? 2 : iv_ns < 22000 ? 3 : iv_ns < 26000 ? 4 : 5]++;
+    if (iv_ns >= 26000) {
+        extern uint64_t psmac_fault_pc;
+        iwm_fd.lng = 1;
+        if (iwm_fd.st == 4) iwm_fd.d_long_n++;
+        iwm_rg_keep(t, iv_ns, (uint32_t)psmac_fault_pc, ((uint32_t)iwm_fd.st << 16) | iwm_fd.pos);
+    }
+    if (iwm_fd.st == 3) {                        // track, sector, side, format, checksum, DE AA
+        iwm_fd.nib[iwm_fd.pos] = (uint8_t)r;
+        iwm_fd.iv[iwm_fd.pos] = (uint16_t)(iv_ns / 100 > 65535 ? 65535 : iv_ns / 100);
+        if (++iwm_fd.pos < 7) return;
+        const uint8_t *n = iwm_fd.nib, *d = iwm_fd.dec;
+        if (iwm_fd.lng) iwm_fd.a_long++;
+        if (n[5] != 0xde || n[6] != 0xaa) { iwm_fd.a_end++; iwm_fd_bad(1); }
+        else if ((d[n[0]] | d[n[1]] | d[n[2]] | d[n[3]] | d[n[4]]) & 0x80) { iwm_fd.a_inv++; iwm_fd_bad(2); }
+        else if ((d[n[0]] ^ d[n[1]] ^ d[n[2]] ^ d[n[3]]) != d[n[4]]) { iwm_fd.a_ck++; iwm_fd_bad(3); }
+        else iwm_fd.a_ok++;
+        iwm_fd.st = 0;
+        return;
+    }
+    // a data field: its end marks DE AA after IWM_FD_DATA nibbles; a DE AA before that is a field that lost nibbles
+    // (AA is no code, so inside the data it can only be the end mark)
+    if (r == 0xaa && iwm_fd.nib[0] == 0xde && iwm_fd.pos > 600) {
+        if (iwm_fd.lng) iwm_fd.d_long++;
+        if (iwm_fd.pos <= IWM_FD_DATA) {
+            iwm_fd.d_early++;
+            if (iwm_fd.early_n < 4) iwm_fd.early_pos[iwm_fd.early_n++] = iwm_fd.pos - 1;
+        } else if (iwm_fd.inv) {
+            iwm_fd.d_inv++;
+        } else {
+            iwm_fd.d_ok++;
+        }
+        iwm_fd.st = 0;
+        return;
+    }
+    if (iwm_fd.pos > IWM_FD_DATA) {              // where AA should have been
+        if (iwm_fd.lng) iwm_fd.d_long++;
+        iwm_fd.d_end++;
+        iwm_fd.st = 0;
+        return;
+    }
+    if (iwm_fd.pos < IWM_FD_DATA && (iwm_fd.dec[r] & 0x80)) { iwm_fd.inv = 1; iwm_fd.d_inv_n++; }
+    iwm_fd.nib[0] = (uint8_t)r;
+    iwm_fd.pos++;
+}
 #define IWM_W_HIST 6
 static const uint32_t iwm_w_edge_ns[IWM_W_HIST - 1] = { 8000, 12000, 14800, 20000, 32000 };
 static struct {
@@ -1110,6 +1227,31 @@ static void iwm_tr_keep(uint64_t t, uint32_t work_ns)
     }
     iwm_tr_kept[q].n = n;
     iwm_tr_kept_n = q + 1;
+}
+// docs/08 item 167: the same for a nibble read over 26 us after the one before, inside a field: the first two and the
+// latest two, with the 68k block's address and the place in the field
+#define IWM_RG_N 4
+static struct { uint32_t gap_ns, pc, where, n; struct { int32_t a, b; uint8_t k; } e[IWM_TR_N]; } iwm_rg_kept[IWM_RG_N];
+static uint32_t iwm_rg_all;
+__attribute__((unused)) static void iwm_rg_keep(uint64_t t, uint32_t gap_ns, uint32_t pc, uint32_t where)
+{
+    uint32_t q = iwm_rg_all < 2 ? iwm_rg_all : 2 + (iwm_rg_all & 1), n = 0;
+    iwm_rg_all++;
+    iwm_rg_kept[q].gap_ns = gap_ns;
+    iwm_rg_kept[q].pc = pc;
+    iwm_rg_kept[q].where = where;
+    for (uint32_t j = 0; j < IWM_TR_N; j++) {
+        uint32_t x = (iwm_tr_i + j) % IWM_TR_N;   // oldest first
+        if (!iwm_tr[x].t0) {
+            continue;
+        }
+        int64_t a = (int64_t)(iwm_tr[x].t0 - t), b = iwm_tr[x].t1 ? (int64_t)(iwm_tr[x].t1 - t) : 0;
+        iwm_rg_kept[q].e[n].a = (int32_t)(a * 10000000 / (int64_t)asc_hz());   // tenths of a microsecond
+        iwm_rg_kept[q].e[n].b = (int32_t)(b * 10000000 / (int64_t)asc_hz());
+        iwm_rg_kept[q].e[n].k = iwm_tr[x].k;
+        n++;
+    }
+    iwm_rg_kept[q].n = n;
 }
 static void iwm_w_data(uint64_t t)
 {
@@ -1231,6 +1373,7 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
             if (iwm_data_nib) { iwm_c.spn_n++; iwm_c.spn_t += sp; if (sp < iwm_spn_min) iwm_spn_min = sp; }
         }
         iwm_data_t = t1; iwm_data_nib = (r & 0x80) != 0;
+        if (r & 0x80) { iwm_fd_nibble(r, t1, iwm_nib_t && t1 - iwm_nib_t < asc_hz() ? ticks_ns(t1 - iwm_nib_t) : 1000000000u); }
         if (r & 0x80) { iwm_c.nibs++; iwm_nib_t = t1; if (iwm_gap_ticks) iwm_hold = t1 + iwm_gap_ticks; }
         if (r & 0x80) {
             // the work between two nibbles of a sector, by kind (docs/08 item 157)
@@ -2702,6 +2845,50 @@ static void iwm_tr_print(void)
         kprintf("\n");
     }
 }
+static void iwm_fd_print(void)
+{
+    static const char kc[] = "PDSVOL";
+    if (!iwm_fd.a_marks && !iwm_fd.d_marks) {
+        return;
+    }
+    kprintf("[PSMAC:IWM]   what the reads returned, field by field: address fields %u (good %u; end marks out of place %u, "
+            "a nibble that is no code %u, bad checksum %u; with a nibble over 26 us after the one before %u; left unfinished "
+            "%u) | data fields %u (whole, every nibble a code %u; whole with a nibble that is no code %u, %u such nibbles; "
+            "end marks early %u, not found %u; with a nibble over 26 us %u, %u such nibbles; left unfinished %u) | D5 AA "
+            "and then neither mark %u\n",
+            iwm_fd.a_marks, iwm_fd.a_ok, iwm_fd.a_end, iwm_fd.a_inv, iwm_fd.a_ck, iwm_fd.a_long, iwm_fd.a_left,
+            iwm_fd.d_marks, iwm_fd.d_ok, iwm_fd.d_inv, iwm_fd.d_inv_n, iwm_fd.d_early, iwm_fd.d_end, iwm_fd.d_long,
+            iwm_fd.d_long_n, iwm_fd.d_left, iwm_fd.odd_mark);
+    kprintf("[PSMAC:IWM]   nibble to nibble inside the fields (16 us on the disk): under 12 us %u, 12-14 %u, 14-18 %u, 18-22 %u, "
+            "22-26 %u, over 26 %u", iwm_fd.iv_h[0], iwm_fd.iv_h[1], iwm_fd.iv_h[2], iwm_fd.iv_h[3], iwm_fd.iv_h[4], iwm_fd.iv_h[5]);
+    if (iwm_fd.early_n) {
+        kprintf(" | data fields that ended early, after");
+        for (uint32_t j = 0; j < iwm_fd.early_n; j++) kprintf(" %u", iwm_fd.early_pos[j]);
+        kprintf(" nibbles (%u in a whole one)", IWM_FD_DATA);
+    }
+    kprintf("\n");
+    uint32_t nb = iwm_fd.bad_n < IWM_FD_BAD ? iwm_fd.bad_n : IWM_FD_BAD;
+    for (uint32_t q = 0; q < nb; q++) {
+        kprintf("[PSMAC:IWM]   a bad address field (%s): nibbles and the us after the one before:",
+                iwm_fd.bad[q].why == 1 ? "end marks out of place" : iwm_fd.bad[q].why == 2 ? "no code" : "checksum");
+        for (int j = 0; j < 7; j++) {
+            kprintf(" %02x/%u.%u", iwm_fd.bad[q].nib[j], iwm_fd.bad[q].iv[j] / 10, iwm_fd.bad[q].iv[j] % 10);
+        }
+        kprintf("\n");
+    }
+    uint32_t ng = iwm_rg_all < IWM_RG_N ? iwm_rg_all : IWM_RG_N;
+    for (uint32_t q = 0; q < ng; q++) {
+        kprintf("[PSMAC:IWM]   slow nibble (%u.%u us after the one before, nibble %u of %s field, 68k block %08x; %u so far): "
+                "core 0's accesses before it, start>end in us before the read:", iwm_rg_kept[q].gap_ns / 1000,
+                iwm_rg_kept[q].gap_ns % 1000 / 100, iwm_rg_kept[q].where & 0xffff,
+                (iwm_rg_kept[q].where >> 16) == 3 ? "an address" : "a data", iwm_rg_kept[q].pc, iwm_rg_all);
+        for (uint32_t j = 0; j < iwm_rg_kept[q].n; j++) {
+            int32_t a = -iwm_rg_kept[q].e[j].a, b = -iwm_rg_kept[q].e[j].b;
+            kprintf(" %c%d.%d>%d.%d", kc[iwm_rg_kept[q].e[j].k < 6 ? iwm_rg_kept[q].e[j].k : 4], a / 10, a % 10, b / 10, b % 10);
+        }
+        kprintf("\n");
+    }
+}
 static void iwm_report(void)
 {
     static struct { uint32_t acc, reads, nibs, waits, sp_n, spn_n; uint64_t wait_t, sp_t, spn_t, rt_t; } last;
@@ -2793,6 +2980,7 @@ static void iwm_report(void)
         { extern uint32_t psmac_bus_floppy_turns(void); static uint32_t ft_last; uint32_t ft = psmac_bus_floppy_turns();
           if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
         iwm_tr_print();
+        iwm_fd_print();
         if (iwm_jm_all) {                        // in every report once there is one (docs/08 item 163)
             kprintf("[PSMAC:IWM]   68k code translated inside a sector or a track: %u blocks so far; the first at", iwm_jm_all);
             for (uint32_t j = 0; j < iwm_jm_n; j++) {

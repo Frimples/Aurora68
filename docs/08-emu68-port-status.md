@@ -8152,3 +8152,21 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    its tables (eighteen ranges, 2,697 blocks, about 2.2 MB of the 64 MB cache, found by following the branches
    from the driver's entry points and the addresses the logs named), and no longer the unused one. The report
    names the latest blocks translated inside a sector as well as the first. Floppy test 15.
+167. **The first complete format; the reads decoded field by field (30 November 2026).** Floppy test 15 on the
+   owner's SE, two high-density disks (the only kind at hand). The first stopped at the fourth cylinder: the
+   format's own check of a track just written could not read its address fields (-67 twice, -69 three times,
+   then -82), though its 94,113 bytes were written with none late and no block of the driver was translated
+   late. The second formatted, verified and mounted: 160 tracks and 1,639 sector writes, 2,697,300 bytes, none
+   late, the longest byte's work 7.2 us; 4,096,667 nibbles read; 144 sector reads or writes failed and were
+   retried (-72 three times among the values seen), the Finder said "Re-verifying" and went on. So what is left
+   is in the reads, about one sector in forty, and the log cannot say which of two things it is: a nibble the
+   Mac did not fetch in time (ours) or a nibble that came back wrong (a high-density disk in an 800K drive is
+   known to be marginal). The gaps between polls that the report counts do not tell either: most of the 2,601
+   over 20 us are the pause between one sector's end and the next one's address field, which loses nothing.
+   So the kernel now follows what the reads return (`iwm_fd_nibble`): the marks D5 AA 96 and D5 AA AD, an
+   address field's five nibbles, checksum and end marks, a data field's 704 nibbles and end marks, each
+   nibble's time after the one before. The report says how many fields were whole, how many had their end
+   marks out of place or early (nibbles lost), how many had a value that is no 6-and-2 code or a bad checksum
+   with every nibble in time (the disk), prints the latest bad address fields nibble by nibble, and keeps core
+   0's accesses before the first and the latest nibbles that came over 26 us after the one before, with the
+   68k block's address. Floppy test 16.
