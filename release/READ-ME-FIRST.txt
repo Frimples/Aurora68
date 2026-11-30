@@ -707,6 +707,9 @@ The SE's own floppy drive formats, reads and writes. The kernel finds the intern
 the SE's two internal connectors by itself (mac.sedrive=0 or 1 forces one). While the floppy is in use
 the HDMI picture stands still; it moves again when the floppy pauses. Use 800K (double-density) disks
 where you can: an 800K drive writes high-density disks (two holes) badly, and many will not format.
+Known: with the QuickTime 2.5.1 extension installed, the Finder cannot write to a 400K (One-Sided)
+disk (error -2 or -3, "open files" at Erase Disk). Move QuickTime out of the Extensions folder and
+restart to write 400K disks; 800K disks and reading are not affected.
 
 Debian Linux (experimental, new in 0.20)
 ----------------------------------------

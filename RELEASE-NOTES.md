@@ -23,9 +23,21 @@
     (the kernel's timing) and how many came back with wrong values with every byte in time (the disk).
   Over the owner's runs 6.7 million bytes were written and none was late. The disks at hand were old high-density
   disks, which an 800K drive writes only marginally: one in four formatted, and on that one about one sector read in
-  forty is retried, all of them sectors that came back damaged with every byte in time (the disk's surface). Not
-  yet tried: real 800K disks, an external drive, a Floppy Emu, a 400K drive, the Plus and 512K boards. Kernel and
+  forty is retried, all of them sectors that came back damaged with every byte in time (the disk's surface). Another
+  tester reads and writes 800K disks with a Floppy Emu. Not yet tried: real 800K disks, an external drive, a 400K drive, the Plus and 512K boards. Kernel and
   Mac programs.
+- **400K (One-Sided) disks with QuickTime 2.5.1 installed: the Finder cannot write to them** (docs/08 item 168).
+  A disk formatted One-Sided on the SE is an MFS disk; with the QuickTime 2.5.1 extension loaded, the Finder's
+  Close of the disk's Desktop file asks the floppy for a sector at an impossible position, the file stays open,
+  copies end with error -2 or -3 and Erase Disk says there are open files. With QuickTime out of the Extensions
+  folder the same disk writes, erases and copies (twice on the owner's SE); 800K disks and reading are not
+  affected, and so far nothing points at the floppy or the kernel (every sector is read and written whole). Until
+  the cause is found: take QuickTime out to write 400K disks. `mac.fstrace=on` records the File Manager's calls
+  on a floppy in the log, for a report.
+- **An invalid read no longer stops the Mac for good** (docs/08 item 169). A program that followed a pointer read
+  from an address with nothing behind it froze the whole SE, pointer included (seen on the owner's SE while the
+  400K trouble was chased). The answer of such a read is now a 68k address, and following it is one more harmless
+  read. Kernel.
 - **Debian m68k Linux on the SE, experimental** (docs/27; the branch `linux`, merged on 30 November 2026). With
   `mac.linux=vmlinux` the kernel starts an m68k Linux kernel directly, without Mac OS, on the emulated 68030 MMU
   (`mac.mmu=full`), and presents the machine to it as a Macintosh IIci. `linux/build-debian-image.sh` in this

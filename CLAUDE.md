@@ -18,7 +18,7 @@ since 0.20, experimental): `docs/27-linux.md` is its record, and `tools/linux/` 
 Mac with OrbStack or Docker Desktop (`build-debian-image.sh`, the kernel's configuration `aurora68.config`).
 
 ## What this is
-A Raspberry Pi in a Macintosh SE's 68000 socket (a PiStorm) runs Emu68, presents a 68040, boots
+A Raspberry Pi in a Macintosh SE's 68000 socket (a PiStorm) runs Emu68, presents a 68040 (which Mac software sees as a 68030: the ROM's CPUFlag is 3, docs/08 "Note on the CPU model"), boots
 Apple's Macintosh IIci ROM (32-bit clean, Slot Manager) instead of the SE's, keeps the SE's own
 screen, keyboard, mouse and SCSI, and adds memory, disk images, Ethernet, WiFi, Bluetooth, USB
 input and a second colour display through a NuBus card that exists only in software (slot $9, a
