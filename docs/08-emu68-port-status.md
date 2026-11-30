@@ -8308,3 +8308,14 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    filled in. What makes the Close fail on the floppy is the open question; the trace now also keeps the calls
    made to the floppy's driver itself (Read, Write, Control and Status to reference -5, with csCode and
    result) and says of each Close whether the file's control block was seen free afterwards.
+   With that (floppy tests 7 and 8 on the owner's SE): inside the Finder's Close of the Desktop file the file
+   system makes one read of the floppy at byte 3,019,901,952 ($B4000C00), which the driver answers with -50, and
+   the Close leaves the file open. So the request at an impossible position is real after all (taken back two
+   paragraphs up), and the -50 belongs to it. The registers and the block at that call: the file system's own
+   parameter block ($3A4), ioBuffer $0000001C, ioPosOffset $B4000C00 (the same value on a start with another
+   TimeDBRA, so not a count of a timing loop, as was guessed for a day), A1 $1C, D3 $55550004 (the directory
+   block of the file's entry, 4, in its low word), return addresses in RAM ($0006E982, $0002B184). A buffer at
+   $1C and a block number of $005A0006 are a cache buffer's fields read through a wrong pointer. The testbed's
+   System 7.1 has other code at the matching place ($8BC behind its own driver read), so what made the call on
+   the SE is not in a clean System 7.1 with Aurora68's extensions as the testbed has them, or sits elsewhere
+   there. Not found yet. Next on the SE: the same mount with extensions off.
