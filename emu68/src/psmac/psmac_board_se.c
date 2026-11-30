@@ -1342,8 +1342,8 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
                     return 1;
                 }
             }
-            if (reg == 1 || reg == 15 || reg == 3) {
-                via_pa_t = 0;                    // port A's local copy is out of date
+            if (reg == 3) {
+                via_pa_t = 0;                    // port A's local copy is out of date: a pin changed direction
             }
             if (reg == 0) { via_orb = (uint8_t)data; xp_lines(data & 0xff); data = xp_wire_orb(data & 0xff); }
             else if (reg == 1 || reg == 15) via_ora = (uint8_t)data;
@@ -1391,7 +1391,12 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
             uint64_t now = asc_now();
             int mid = psmac_se_iwm_stream(now);
             if (via_pa_t && (mid || now - via_pa_t < asc_hz() / 500)) {
-                r = via_read_fix(reg, via_pa_raw);
+                // A pin the ROM drives reads as its latch says (PA5, the head select: the driver changes it before
+                // each side's track), so a write of port A does not put the copy out of date: on the owner's SE the
+                // late byte that ended a format's track was its second, whose port A read went to the wire because
+                // the head select had just been written (docs/08 item 159)
+                uint32_t out = via_ddra & 0x20;
+                r = via_read_fix(reg, (via_pa_raw & ~out) | (via_data(15, via_ora) & out));
                 via_pa_cached++;
                 iwm_k_local = 1;
                 if (!mid && now - via_pa_t >= asc_hz() / 1000) {

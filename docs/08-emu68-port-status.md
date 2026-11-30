@@ -8057,4 +8057,12 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    serial port while a sector is written (12 ms) or a track formatted (0.2 s) is seen only afterwards, and the
    SCC's own three-byte buffer holds what came meanwhile. Built and the host test run (19 checks); not run in the
    MAME SE. Floppy test 7.
-
+159. **A write of port A no longer sends the next read to the wire (30 November 2026).** The owner's SE with item
+   158's kernel (floppy test 7): 73,591 bytes in six runs of a format, 73,462 under 8 us of work, four runs clean,
+   two ended by an underrun (-74). The three late bytes' own figures: a VIA access of the wire in each (6.0 us),
+   a poll of 5.5 us, 5.5 us outside the accesses (the loop's first turns), 19.1 us in all: a run's first bytes,
+   whose port A read went to the wire because the driver had just written port A (the head select, PA5, before
+   each side's track), which item 157 took for "the copy is out of date". Now a pin the ROM drives is read from
+   its latch (PA5 when DDRA has it as an output) and only a write of DDRA puts the copy out of date, so the
+   track's first reads of port A are answered here like the rest. Built, the host test run (19 checks); not run
+   in the MAME SE. Floppy test 8.
