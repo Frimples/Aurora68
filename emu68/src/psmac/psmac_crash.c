@@ -96,8 +96,9 @@ static int fst_all;                              // mac.fstrace=all: every volum
 static int fst_floppy_vcb(uint32_t vcb)
 {
     if (!vcb) return 0;
-    uint32_t d = fst_w(vcb + 74);
+    uint32_t d = fst_w(vcb + 72);                // vcbDrvNum; +74 is the driver's reference number (-5: .Sony)
     if (d == 1 || d == 2) return (int)d;
+    if (fst_w(vcb + 74) == 0xfffb) return 1;     // a floppy's volume while its drive number is not set (off line)
     uint32_t fb = fst_l(0x34e), boot = fb ? fst_l(fb + 2 + 20) : 0;      // the System file's volume
     return fst_all && boot && vcb != boot ? (int)(d ? d : 9) : 0;
 }
@@ -199,7 +200,7 @@ void psmac_fstrace_report(void)
         kprintf(" =%d", fst[q].res);
         if (t == 0 || t == 0xa) kprintf(" r%d", fst[q].ref);
         if (t == 2 || t == 3 || t == 0x10) kprintf(" act %u", fst[q].act);
-        kprintf(" pc %08x %s;", fst[q].pc, fst[q].app);
+        kprintf(" pc %08x %s d%u;", fst[q].pc, fst[q].app, fst[q].drv);
     }
     kprintf("\n");
     fst_printed = n;
