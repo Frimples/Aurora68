@@ -8274,3 +8274,12 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    the failed copies, not to MFS volumes as such. To see which file it is, the remote control's `state` now
    lists the File Manager's open files (`open_files`: the FCB buffer at $34E read from the kernel, nothing
    run on the Mac).
+   The owner's `state` with the One-Sided floppy in, on a fresh start, before and after the refused erase: file
+   number 1 of the floppy (the Finder's Desktop file) open twice, its resource fork once for writing and once
+   read-only; the testbed's MFS volume has the first only. Who makes the second is not known (none of
+   Aurora68's programs asks the Desktop Manager: the Agent stopped in its first version). And the testbed does
+   not show the failed copy either: on an MFS volume served as the card's disk the Finder copied a 57-byte text
+   file and a 4 KB application by drag, and the Agent wrote 100,000 bytes that came back the same. So what fails
+   on the SE needs something the testbed's volume lacks: the floppy drive itself (the Finder treats a disk that
+   can be ejected differently), the file both people tried ("Write Sample"), or an extension on that Mac. Next,
+   on the owner's SE: the same copy with extensions off, and with another file.
