@@ -243,7 +243,7 @@ link, the address, whether it shares the Mac's, the counters, the longest PNG ba
 microseconds), `network` (both units: kind, link, MAC address, the Mac's own IPv4 address on it,
 frames), `screens` (each screen of the card: `display`, `what` (se, hdmi or card), its size,
 depth and pixel base, and from QuickDraw where it is on the desktop, `left`, `top`, `right`,
-`bottom`, `active`, `main`), `power` (the firmware's GET_THROTTLED bits as `throttled`, each "now" bit and each
+`bottom`, `active`, `main`), `open_files` (since 30 November 2026: the File Manager's open files, each with its disk, name, fork and whether it is open for writing, read from the Mac's memory), `power` (the firmware's GET_THROTTLED bits as `throttled`, each "now" bit and each
 "since boot" bit by name; `null` before the first reading and under QEMU, docs/12 "Power through
 the socket"), `pi` (since 23 November 2026, docs/09 "Aurora68 Status 2.0": the numbers of the status page the Mac's gauges show, `temperature_c`, `temperature_limit_c`, `arm_mhz`, `arm_measured_mhz`, `arm_max_mhz`, `mips_68k`, `core_load` (four percentages), `heap_free_kb`, `simulated`; null where the firmware does not say), `disks`, `log_head`.
 

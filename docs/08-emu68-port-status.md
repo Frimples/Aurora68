@@ -8264,3 +8264,13 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    One-Sided) is the way round; whether that works on the SE is the owner's next test. The head-select idea of
    the day (the kernel's copy of port A against the chip's) is not needed to explain any of this and was not
    tested.
+   The owner's SE then settled it from the other side: a 462-byte file pushed onto the One-Sided floppy through
+   the Aurora68 Agent (the File Manager, no Finder) and pulled back came back the same; 17,208 bytes written,
+   none late, 377 address fields and 158 data fields whole. So the drive, the driver and MFS writes work, and
+   what fails is the Finder's copy onto an MFS volume. Holding Option or Shift at One-Sided made no difference
+   the owner could see, and the Finder then refused to erase that disk ("open files"), on a fresh start. In the
+   testbed an untouched MFS volume erases without a word, and the Finder has one file open on it from the mount
+   on (file number 1, the resource fork: its Desktop file), so the refusal belongs to that disk's state after
+   the failed copies, not to MFS volumes as such. To see which file it is, the remote control's `state` now
+   lists the File Manager's open files (`open_files`: the FCB buffer at $34E read from the kernel, nothing
+   run on the Mac).

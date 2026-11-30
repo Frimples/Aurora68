@@ -906,6 +906,32 @@ static void state_json(struct hconn *h)
         json_name(a, nm, sizeof a);
         OUTF(h, "%s\n    {\"name\": \"%s\", \"blocks\": %u, \"as\": \"%s\"}", i ? "," : "", a, blocks, psmac_image_is_scsi(i) ? "SCSI" : "PiDisk");
     }
+    out_str(h, "\n  ],\n  \"open_files\": [");
+    {   // the File Manager's open files (docs/08 item 168): the FCB buffer at FCBSPtr ($34E), its first word the
+        // length, FSFCBLen ($3F6) an FCB's size; an FCB's file number at +0 (0: free), flags at +4 (bit 0 write,
+        // bit 1 resource fork), its volume's VCB at +20 (the name at +44), the file's name at +62
+        int ok = 0, shown = 0;
+        uint32_t mask = (psmac_mac_rd32(0xcb0, &ok) >> 8 & 0xff) ? 0xffffffffu : 0x00ffffffu;
+        uint32_t fb = psmac_mac_rd32(0x34e, &ok) & mask, fl = psmac_mac_rd32(0x3f4, &ok) & 0xffff;
+        uint32_t len = ok && fb ? psmac_mac_rd32(fb, &ok) >> 16 : 0;
+        if (fl < 30 || fl > 200) fl = 94;
+        for (uint32_t o = 2; ok && o + fl <= len && shown < 48; o += fl) {
+            uint32_t num = psmac_mac_rd32(fb + o, &ok);
+            if (!num) continue;
+            uint32_t flags = psmac_mac_rd32(fb + o + 4, &ok) >> 24, vcb = psmac_mac_rd32(fb + o + 20, &ok) & mask;
+            char nm[40], vn[40]; uint32_t k, n;
+            n = psmac_mac_rd32(fb + o + 60, &ok) >> 8 & 0xff; if (n > 31) n = 31;      // +62: the length byte
+            for (k = 0; k < n; k++) nm[k] = (char)(psmac_mac_rd32((fb + o + 63 + k) & ~3u, &ok) >> (8 * (3 - ((fb + o + 63 + k) & 3))));
+            nm[k] = 0;
+            n = vcb ? psmac_mac_rd32(vcb + 44, &ok) >> 24 : 0; if (n > 27) n = 27;
+            for (k = 0; k < n; k++) vn[k] = (char)(psmac_mac_rd32((vcb + 45 + k) & ~3u, &ok) >> (8 * (3 - ((vcb + 45 + k) & 3))));
+            vn[k] = 0;
+            json_name(a, nm, sizeof a); json_name(b, vn, sizeof b);
+            OUTF(h, "%s\n    {\"ref\": %u, \"disk\": \"%s\", \"file\": \"%s\", \"fork\": \"%s\", \"write\": %s, \"number\": %u}",
+                 shown ? "," : "", o, b, a, flags & 2 ? "resource" : "data", flags & 1 ? "true" : "false", num);
+            shown++;
+        }
+    }
     out_str(h, "\n  ],\n  \"agent\": ");
     { static char ag[1600]; psmac_files_state_json(ag, sizeof ag); out_str(h, ag); }
     OUTF(h, ",\n  \"log_head\": %u\n}\n", log_head());
