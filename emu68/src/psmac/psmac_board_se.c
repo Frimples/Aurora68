@@ -74,6 +74,12 @@ uint32_t psmac_se_fb_base(void) { return se_ram_size() - 0x5900; }   /* the main
 /* the transport, as the bus layer exposes it to this file (psmac_bus.c) */
 uint32_t psmac_wire_read(uint32_t addr, int size);
 void psmac_wire_write(uint32_t addr, int size, uint32_t data, int posted);
+void psmac_wire_write_nowait(uint32_t addr, int size, uint32_t data);           /* psmac_bus.c, docs/08 item 156 */
+void psmac_wire_read_nowait(uint32_t addr, int size, volatile uint8_t *dest);
+// mac.iwmnowait=off: the floppy's write path as before item 156 (every byte waited for, every SCC read on the wire)
+static int iwm_nowait = 1;
+// mac.sevia15=wire: VIA1 port A (register 15) on the wire while the floppy is in use, as before item 157
+static int sevia15_wire;
 void psmac_serve_waiting(void);                  /* the 68k's request, if one is waiting: between the cycles of a long errand */
 uint32_t psmac_mac_rd32(uint32_t logical, int *ok);   /* a long of the Mac's memory, wherever its map puts it (the Sony driver's figures) */
 
@@ -270,9 +276,10 @@ static void asc_write(uint32_t off, uint8_t data)
 /* ---- the VIA: the same chip, two bits apart --------------------------------------------------
    Port A on the IIci: 7 SCC wait/request, 6 (unused), 5 floppy head select, 4 overlay, 3 sync
    modem, 2-0 unused. On the SE: 7 SCC wait/request, 6 screen buffer (1 = main), 5 head select,
-   4 floppy drive select (0 = internal), 3 unused, 2-0 speaker volume. Bit 6 is forced to 1 so the
-   SE scans out its main buffer whatever the ROM wrote. Bit 4 is forced to an output at 0, the
-   SE's internal drive: as its floppy driver starts, the ROM writes DDRA with bit 4 clear ($6F
+   4 floppy drive select (which of the two internal connectors), 3 unused, 2-0 speaker volume. Bit 6
+   is forced to 1 so the SE scans out its main buffer whatever the ROM wrote. Bit 4 is forced to an
+   output at the level of the connector the drive was found on (se_drive_probe, docs/08 item 154; it
+   was always 0 until 30 November 2026): as its floppy driver starts, the ROM writes DDRA with bit 4 clear ($6F
    reached the wire), and a pin the 6522 does not drive is left to the logic it feeds, a TTL input
    that floats high (MAME's 6522 presents it as 1); high selects the SE's second internal drive
    (vDriveSel), absent from nearly every SE, and the internal floppy was never seen (docs/08 item
@@ -283,12 +290,15 @@ static void asc_write(uint32_t off, uint8_t data)
    the IIci ROM would take for its RBV. The data-direction registers get the same bits set so
    the forced values are driven. */
 #define SE_VIA   0xEFE1FEu
+// The SE's internal floppy connector, chosen by port A bit 4 (docs/08 item 154): 0 or 1, decided before the 68k
+// starts by se_drive_probe (mac.sedrive=auto|0|1); 0 until then, as before
+static uint8_t se_drvsel, se_drvsel_opt = 2;        // the level driven; the option (2 = auto)
 static uint32_t via_data(uint32_t reg, uint32_t data)
 {
     switch (reg) {
     case 0: case 2: return data | PB6;                 /* ORB / DDRB (not on the Plus: H4 is an input there) */
     case 1: case 15:                                   /* ORA / ORA without handshake: the main screen; on the SE its internal drive */
-        return psmac_board_plus ? data | 0x40 : (data | 0x40) & ~0x10u;   /* (the Plus's and the 128K's PA4 is the overlay: the ROM's own) */
+        return psmac_board_plus ? data | 0x40 : ((data | 0x40) & ~0x10u) | (se_drvsel ? 0x10u : 0);   /* (the Plus's and the 128K's PA4 is the overlay: the ROM's own) */
     case 3: return data | (psmac_board_plus ? 0x40 : 0x50);   /* DDRA: those driven */
     default: return data;
     }
@@ -829,10 +839,488 @@ static volatile int iwm_win_reset = 1;           /* the heartbeat asks core 0 to
 static uint8_t iwm_mode_mac = 0xff, iwm_mode_wire;   /* the mode the Mac wrote (low five bits), and what went to the chip */
 static uint32_t iwm_mode_writes;
 static int iwm_mode_keep;                         /* mac.iwmmode=keep */
+// The IWM in write mode (29 November 2026, docs/08 item 153). The IIci ROM's write loop ($40870274-$40870346)
+// polls the handshake register (Q6 low, Q7 high: $1800 from the IWM's base) until bit 7, the write buffer empty,
+// is set, then writes the next GCR byte to the data register (Q6 and Q7 high: $1A00), eight bytes to a turn with an
+// SCC poll among them; one byte goes out every 16 us and the chip holds one more, so the work of one byte (from
+// the write before to this one, less the time spent polling a buffer that was still full) must stay under some
+// 15 us or the chip runs dry: an underrun, which the chip shows by clearing bit 6 of the handshake register and the
+// driver never looks at. Counted on core 0 while the motor is on: bytes, the gaps between two data writes and the
+// work in them, polls that found the buffer full, polls that showed the underrun bit, data writes with no poll
+// since the last one (unpolled) or after a poll that said full (handshake ignored), and runs of writes (sectors:
+// a gap over 500 us starts a new one) with a late byte or an underrun. The heartbeat prints them ([PSMAC:IWM]).
+// the JIT's translations so far and its re-checks of translated code (M68k_Translator.c): the floppy's write
+// counters (below) say which of them a late byte had in it
+volatile uint32_t psmac_jit_rechecks;
+static uint32_t psmac_jit_translations(void)
+{
+    extern struct M68KState *__m68k_state;
+    return __m68k_state ? __m68k_state->JIT_CACHE_MISS : 0;
+}
+// The IIci ROM's floppy driver translated before the 68k starts (30 November 2026, docs/08 items 155, 166). The JIT
+// translates a block the first time the 68k reaches it, tens of microseconds on the Pi; inside a sector, with an
+// IWM byte due every 16 us, or between a sector's address field and its data, that spoils the sector (a tester's
+// Floppy Emu: "Incomplete Write"; the owner's SE: the first sector read after a format -71, no data mark in 48
+// nibbles, and the first sector write -74, ten translations in its 717 bytes). So every instruction of the driver
+// the SE runs (the IWM one, $4086C3F8-$4086EE26: its request code, the seeks, the address field's and the sector's
+// readers, the sector writer, the track writer) is translated once, at start; ROM blocks are never re-checked by CRC
+// (M68K_VerifyUnit's quick path), so they stay valid for the whole run. mac.iwmprewarm=off leaves it.
+uint32_t psmac_iwm_prewarmed;
+// docs/08 item 163: the 68k code core 0 translated while the floppy was in use (an IWM access in the last 5 ms): each
+// costs tens of microseconds between two bytes, so the report names the first addresses and the prewarm can take them in
+#define IWM_JM_N 16
+#define IWM_JM_L 24
+static uint32_t iwm_jm_pc[IWM_JM_N], iwm_jm_n, iwm_jm_all, iwm_jm_last[IWM_JM_L];
+int psmac_se_floppy_busy(void);
+int psmac_se_iwm_stream(uint64_t t);
+void psmac_se_jit_miss(uint32_t pc)
+{
+    if (!psmac_board_se || psmac_board_solo || !iwm_100us || !psmac_se_iwm_stream(asc_now())) {
+        return;                                  // only inside a sector or a track (the ROM's start-up tests fill a 5 ms window)
+    }
+    iwm_jm_last[iwm_jm_all % IWM_JM_L] = pc;     // the latest ones as well: the first are the ROM's start-up tests
+    iwm_jm_all++;
+    if (iwm_jm_n < IWM_JM_N) {
+        iwm_jm_pc[iwm_jm_n++] = pc;
+    }
+}
+void psmac_se_iwm_prewarm(void)
+{
+    // the driver's code without its tables (icons, nibble tables, marks, offsets), found by following its branches
+    // from the entry points and the addresses the logs named; each range is in step from its first instruction
+    static const uint32_t ranges[][2] = {
+        { 0x4086C3F8u, 0x4086C658u }, { 0x4086C68Eu, 0x4086C842u }, { 0x4086C86Au, 0x4086C8DAu },
+        { 0x4086C9DCu, 0x4086C9E0u }, { 0x4086CA2Au, 0x4086CB62u }, { 0x4086CB64u, 0x4086CB7Cu },
+        { 0x4086CBAEu, 0x4086CD62u }, { 0x4086CD78u, 0x4086CE3Cu }, { 0x4086CE52u, 0x4086D3D2u },
+        { 0x4086D3D6u, 0x4086D8EAu }, { 0x4086E01Eu, 0x4086E0C8u }, { 0x4086E102u, 0x4086E260u },
+        { 0x4086E266u, 0x4086E458u },            // the sector reader (its data mark within 48 nibbles of the address field)
+        { 0x4086E4CAu, 0x4086E626u },            // the sector writer
+        { 0x4086E682u, 0x4086EC1Au },            // the track writer of a format among it
+        { 0x4086EC6Au, 0x4086ECFEu }, { 0x4086ED08u, 0x4086EE18u }, { 0x4086EE1Cu, 0x4086EE26u },
+    };
+    extern int psmac_mmu_full;
+    extern const char *psmac_option(const char *);
+    const char *o = psmac_option("mac.iwmprewarm");
+    if (!psmac_board_se || psmac_mmu_full || (o && o[0] == 'o' && o[1] == 'f')) {
+        return;
+    }
+    // the IIci ROM's code where the ranges say: the first instructions of the address field's reader and of the
+    // sector writer
+    volatile const uint16_t *w1 = (const uint16_t *)(uintptr_t)0x4086E18Cu, *w2 = (const uint16_t *)(uintptr_t)0x4086E4E0u;
+    if (w1[0] != 0x7603 || w1[1] != 0x343C || w1[2] != 0x023F || w2[0] != 0x21DF || w2[1] != 0x0124) {
+        kprintf("[PSMAC:SE] floppy: not the IIci ROM's floppy driver where expected: not translated ahead\n");
+        return;
+    }
+    struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr);
+    int M68K_GetINSNLength(uint16_t *insn_stream);
+    for (unsigned r = 0; r < sizeof ranges / sizeof ranges[0]; r++) {
+        uint32_t pc = ranges[r][0];
+        while (pc < ranges[r][1]) {
+            M68K_GetTranslationUnit((uint16_t *)(uintptr_t)pc);
+            psmac_iwm_prewarmed++;
+            int len = M68K_GetINSNLength((uint16_t *)(uintptr_t)pc);
+            if (len <= 0 || len > 11) {
+                break;
+            }
+            pc += 2u * (uint32_t)len;
+        }
+    }
+    kprintf("[PSMAC:SE] floppy: the ROM's floppy driver translated before the start (%u blocks; mac.iwmprewarm=off "
+            "leaves it)\n", psmac_iwm_prewarmed);
+}
+// A written byte's bus accesses by kind and the time core 0 spent in each (from the data abort's call into this file
+// to its return), between one data write and the next, while the IWM writes (docs/08 item 156): so a log says where a
+// byte's 16 us go. 0 IWM (polls, reads), 1 IWM data writes, 2 SCC, 3 VIA, 4 anything else.
+#define IWM_K_N 6
+static int iwm_k_local;                         // set by an access answered here from the last value (kind 5)
+static uint32_t iwm_k_gap_n[IWM_K_N];
+static uint64_t iwm_k_gap_t[IWM_K_N];
+static struct { uint32_t bytes, n[IWM_K_N]; uint64_t t[IWM_K_N], gap; } iwm_k_all, iwm_k_late;
+static uint32_t scc_cached;                      // SCC control reads answered from the last value while writing
+static volatile uint8_t scc_ctl[2];              // the last value read of B's and A's control register (RR0)
+static uint64_t scc_ctl_t[2];                    // when that read went out, waited for or not; 0 after a write (a new register pointer)
+static volatile uint8_t via_pa_raw;               // VIA1 port A (register 15) as the wire last gave it
+static uint64_t via_pa_t;                        // when that read went out, waited for or not
+static uint32_t via_pa_cached;                   // port A reads answered from it while the IWM writes
+static uint8_t scc_ctl_ptr[2];                   // a control write came: the next read may be RR1-RR15, read it and keep nothing
+// docs/08 item 157: the Sony loops' pointer-3 write and RR3 read of channel A, as one
+static uint8_t scc_ptr3_held[2];                 // a write of 3 (WR0: register 3, no command) not yet sent
+static volatile uint8_t scc_rr3[2];              // RR3 as the wire last gave it after a pointer 3
+static uint64_t scc_rr3_t[2];                    // when that pair went out
+static uint32_t scc_rr3_cached;                  // RR3 reads answered from it
+// docs/08 item 157: VIA1 port A (register 15) while the floppy is in use
+static uint32_t via_pa_wskip;                    // register 15 writes not sent: no pin changes
+static int via15_was;                            // the access being served is one of VIA1 register 15
+static uint32_t via15_run;                       // local register 15 accesses in a row, no other I/O between
+static uint64_t via15_run_t0;
+static struct { uint32_t n; uint64_t first, min, max, sum; } via15_delay;   // the ROM's delay routine ($4086FDDC), 34 in a row
+// the read side (docs/08 item 157): the gaps between data-register reads in a sector, and the work of a nibble
+static uint32_t iwm_rd_hist[5];                  // under 8, 8-12, 12-14.8, 14.8-20, over 20 us
+static struct { uint32_t bytes, n[6]; uint64_t t[6], gap; } iwm_k_rd;
+static uint64_t iwm_k_rd_last;                   // the last nibble's time
+static int16_t dskerr_seen;                      // DskErr ($142) when last looked at
+static uint32_t dskerr_n[20], dskerr_other;      // its changes by value: -64 to -83, others
+static uint64_t dskerr_t;
+int psmac_se_floppy_busy(void);
+static int via15_local(void)
+{
+    return iwm_nowait && !sevia15_wire && !psmac_board_plus && psmac_se_floppy_busy();
+}
+static void e_period(uint64_t t0)
+{
+    // a local access of an E-clock chip's register lasts one E period at least (1.2766 us), as on the SE's bus,
+    // so the ROM's delay loops keep their length
+    uint64_t e = asc_hz() * 12766u / 10000000000ull;
+    while (asc_now() - t0 < e) {
+    }
+}
+static void via15_note(uint64_t d)
+{
+    if (!via15_delay.n++) {
+        via15_delay.first = d;
+        via15_delay.min = d;
+    }
+    if (d < via15_delay.min) {
+        via15_delay.min = d;
+    }
+    if (d > via15_delay.max) {
+        via15_delay.max = d;
+    }
+    via15_delay.sum += d;
+}
+static void iwm_k_fold(int late, uint64_t gap)
+{
+    for (int k = 0; k < IWM_K_N; k++) {
+        iwm_k_all.n[k] += iwm_k_gap_n[k];
+        iwm_k_all.t[k] += iwm_k_gap_t[k];
+        if (late) {
+            iwm_k_late.n[k] += iwm_k_gap_n[k];
+            iwm_k_late.t[k] += iwm_k_gap_t[k];
+        }
+        iwm_k_gap_n[k] = 0;
+        iwm_k_gap_t[k] = 0;
+    }
+    iwm_k_all.bytes++;
+    iwm_k_all.gap += gap;
+    if (late) {
+        iwm_k_late.bytes++;
+        iwm_k_late.gap += gap;
+    }
+}
+static void iwm_k_clear(void)
+{
+    for (int k = 0; k < IWM_K_N; k++) {
+        iwm_k_gap_n[k] = 0;
+        iwm_k_gap_t[k] = 0;
+    }
+}
+// docs/08 item 167: what the driver's reads of the data register returned, followed here field by field, so a log
+// says of a failed read whether the Mac missed a nibble (the fields' end marks out of place, a long time between two
+// nibbles: this kernel's timing) or read a wrong one (a value that is no code, a bad checksum with every nibble in
+// time: the disk or the drive). The 6-and-2 code is the one every Apple GCR disk uses.
+static const uint8_t iwm_gcr62[64] = {
+    0x96, 0x97, 0x9a, 0x9b, 0x9d, 0x9e, 0x9f, 0xa6, 0xa7, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb2, 0xb3,
+    0xb4, 0xb5, 0xb6, 0xb7, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xcb, 0xcd, 0xce, 0xcf, 0xd3,
+    0xd6, 0xd7, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe5, 0xe6, 0xe7, 0xe9, 0xea, 0xeb, 0xec,
+    0xed, 0xee, 0xef, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+#define IWM_FD_DATA 704                         /* a data field: the sector, 699 nibbles of data, 4 of checksum */
+#define IWM_FD_BAD 6
+static struct {
+    uint8_t dec[256], ready;                    // a nibble's six bits, 0x80 when it is no code
+    uint8_t st;                                 // 0 looking for a mark, 1 after D5, 2 after D5 AA, 3 an address field, 4 a data field
+    uint8_t inv, lng;                           // this field: nibbles that are no code, nibbles over 26 us after the one before
+    uint16_t pos;
+    uint8_t nib[8];
+    uint16_t iv[8];                             // tenths of a microsecond after the nibble before
+    uint64_t last;
+    uint32_t a_marks, a_ok, a_end, a_inv, a_ck, a_long, a_left;
+    uint32_t d_marks, d_ok, d_end, d_early, d_inv, d_inv_n, d_long, d_long_n, d_left, d_other;
+    uint32_t odd_mark;                          // D5 AA and then neither 96 nor AD
+    uint32_t iv_h[6];                           // inside fields: under 12, 12-14, 14-18, 18-22, 22-26, over 26 us
+    uint32_t early_pos[4], early_n;
+    struct { uint8_t nib[8]; uint16_t iv[8]; uint8_t why; } bad[IWM_FD_BAD];
+    uint32_t bad_n;
+} iwm_fd;
+static void iwm_rg_keep(uint64_t t, uint32_t gap_ns, uint32_t pc, uint32_t where);
+static void iwm_fd_bad(uint8_t why)
+{
+    uint32_t q = iwm_fd.bad_n++ % IWM_FD_BAD;    // the latest ones
+    for (int j = 0; j < 8; j++) {
+        iwm_fd.bad[q].nib[j] = iwm_fd.nib[j];
+        iwm_fd.bad[q].iv[j] = iwm_fd.iv[j];
+    }
+    iwm_fd.bad[q].why = why;
+}
+static void iwm_fd_nibble(uint32_t r, uint64_t t, uint32_t iv_ns)
+{
+    if (!iwm_fd.ready) {
+        for (int j = 0; j < 256; j++) iwm_fd.dec[j] = 0x80;
+        for (int j = 0; j < 64; j++) iwm_fd.dec[iwm_gcr62[j]] = (uint8_t)j;
+        iwm_fd.ready = 1;
+    }
+    r &= 0xff;
+    if (iv_ns > 100000) {                        // the driver stopped reading: a field it was in is left
+        if (iwm_fd.st == 3) iwm_fd.a_left++;
+        if (iwm_fd.st == 4) iwm_fd.d_left++;
+        iwm_fd.st = 0;
+    }
+    iwm_fd.last = t;
+    switch (iwm_fd.st) {
+    case 0:
+        if (r == 0xd5) iwm_fd.st = 1;
+        return;
+    case 1:
+        iwm_fd.st = r == 0xaa ? 2 : r == 0xd5 ? 1 : 0;
+        return;
+    case 2:
+        if (r == 0x96 || r == 0xad) {
+            iwm_fd.st = r == 0x96 ? 3 : 4;
+            iwm_fd.pos = 0; iwm_fd.inv = 0; iwm_fd.lng = 0; iwm_fd.nib[0] = 0;
+            if (r == 0x96) iwm_fd.a_marks++; else iwm_fd.d_marks++;
+        } else {
+            iwm_fd.odd_mark++;
+            iwm_fd.st = r == 0xd5 ? 1 : 0;
+        }
+        return;
+    default:
+        break;
+    }
+    iwm_fd.iv_h[iv_ns < 12000 ? 0 : iv_ns < 14000 ? 1 : iv_ns < 18000 ? 2 : iv_ns < 22000 ? 3 : iv_ns < 26000 ? 4 : 5]++;
+    if (iv_ns >= 26000) {
+        extern uint64_t psmac_fault_pc;
+        iwm_fd.lng = 1;
+        if (iwm_fd.st == 4) iwm_fd.d_long_n++;
+        iwm_rg_keep(t, iv_ns, (uint32_t)psmac_fault_pc, ((uint32_t)iwm_fd.st << 16) | iwm_fd.pos);
+    }
+    if (iwm_fd.st == 3) {                        // track, sector, side, format, checksum, DE AA
+        iwm_fd.nib[iwm_fd.pos] = (uint8_t)r;
+        iwm_fd.iv[iwm_fd.pos] = (uint16_t)(iv_ns / 100 > 65535 ? 65535 : iv_ns / 100);
+        if (++iwm_fd.pos < 7) return;
+        const uint8_t *n = iwm_fd.nib, *d = iwm_fd.dec;
+        if (iwm_fd.lng) iwm_fd.a_long++;
+        if (n[5] != 0xde || n[6] != 0xaa) { iwm_fd.a_end++; iwm_fd_bad(1); }
+        else if ((d[n[0]] | d[n[1]] | d[n[2]] | d[n[3]] | d[n[4]]) & 0x80) { iwm_fd.a_inv++; iwm_fd_bad(2); }
+        else if ((d[n[0]] ^ d[n[1]] ^ d[n[2]] ^ d[n[3]]) != d[n[4]]) { iwm_fd.a_ck++; iwm_fd_bad(3); }
+        else iwm_fd.a_ok++;
+        iwm_fd.st = 0;
+        return;
+    }
+    // a data field: its end marks DE AA after IWM_FD_DATA nibbles; a DE AA before that is a field that lost nibbles
+    // (AA is no code, so inside the data it can only be the end mark)
+    if (r == 0xaa && iwm_fd.nib[0] == 0xde && iwm_fd.pos > 600) {
+        if (iwm_fd.lng) iwm_fd.d_long++;
+        if (iwm_fd.pos <= IWM_FD_DATA) {
+            iwm_fd.d_early++;
+            if (iwm_fd.early_n < 4) iwm_fd.early_pos[iwm_fd.early_n++] = iwm_fd.pos - 1;
+        } else if (iwm_fd.inv) {
+            iwm_fd.d_inv++;
+        } else {
+            iwm_fd.d_ok++;
+        }
+        iwm_fd.st = 0;
+        return;
+    }
+    if (iwm_fd.pos > IWM_FD_DATA) {              // where AA should have been
+        if (iwm_fd.lng) iwm_fd.d_long++;
+        iwm_fd.d_end++;
+        iwm_fd.st = 0;
+        return;
+    }
+    if (iwm_fd.pos < IWM_FD_DATA && (iwm_fd.dec[r] & 0x80)) { iwm_fd.inv = 1; iwm_fd.d_inv_n++; }
+    iwm_fd.nib[0] = (uint8_t)r;
+    iwm_fd.pos++;
+}
+#define IWM_W_HIST 6
+static const uint32_t iwm_w_edge_ns[IWM_W_HIST - 1] = { 8000, 12000, 14800, 20000, 32000 };
+static struct {
+    uint32_t bytes, polls, full, underrun, unpolled, ignored, slack, runs, runs_bad, late, hist[IWM_W_HIST];
+} iwm_w;                                         // for ever (core 0)
+static uint32_t iwm_w_gap_max, iwm_w_work_max, iwm_w_wait_max, iwm_w_wait_errand;   // this heartbeat's (core 0)
+static uint64_t iwm_w_last, iwm_w_full_t;        // the last data write; the start of polling a full buffer (0: none)
+static int iwm_w_poll;                           // since the last data write: 0 no poll, 1 a poll said empty, 2 full
+static int iwm_w_run_bad, iwm_w_run_open;
+static int iwm_w_ur_pending;                     // a poll showed the underrun bit since the last data write
+// what core 0 did in a late byte: JIT translations and re-checks of translated code (M68k_Translator.c) since the
+// data write before; a late byte with neither is something else (the fault path, the wire)
+static uint32_t iwm_w_tr_last, iwm_w_rc_last;
+static struct { uint32_t translate, recheck, other, unpolled_first, underrun_end; } iwm_wc;
+static uint32_t iwm_w_gap_wait, iwm_w_gap_errand;   // the longest wait for the service core in the current gap
+static volatile uint64_t iwm_wr_t;               // core 0 writes, the service core reads: the last data write
+static uint32_t ticks_ns(uint64_t t);
+extern volatile uint32_t psmac_iwm_req_wait_ns;  // psmac_bus.c: the last IWM request's wait for the service core
+extern volatile uint8_t psmac_iwm_req_errand;    // and what the service core was doing when it was posted
+const char *psmac_errand_name(int e);
+// the service core: the IWM is writing (a data write in write mode within 2 ms)
+int psmac_se_iwm_writing(void)
+{
+    uint64_t t = iwm_wr_t, now = asc_now();
+    return t && (now < t || now - t < asc_hz() / 500);
+}
+static void iwm_w_note_wait(void)
+{
+    uint32_t w = psmac_iwm_req_wait_ns;
+    if (w > iwm_w_gap_wait) {
+        iwm_w_gap_wait = w;
+        iwm_w_gap_errand = psmac_iwm_req_errand;
+    }
+}
+static void iwm_w_close_run(void)
+{
+    if (iwm_w_ur_pending) {
+        iwm_wc.underrun_end++;                   // the chip ran dry after the run's last byte: how a write ends
+        iwm_w_ur_pending = 0;
+    }
+    if (iwm_w_run_open) {
+        iwm_w.runs++;
+        if (iwm_w_run_bad) {
+            iwm_w.runs_bad++;
+        }
+    }
+    iwm_w_run_open = 0;
+    iwm_w_run_bad = 0;
+}
+// a poll of the handshake register in write mode, answered r at t1
+static void iwm_w_poll_done(uint32_t r, uint64_t t0)
+{
+    iwm_w.polls++;
+    iwm_w_note_wait();
+    if (!(r & 0x40) && iwm_w_run_open) {
+        iwm_w_ur_pending = 1;                    // counted as an underrun only if the run goes on (iwm_w_data)
+    }
+    if (r & 0x80) {
+        iwm_w_poll = iwm_w_poll == 2 ? 3 : 1;    // 3: empty after polling a full buffer
+    } else {
+        iwm_w.full++;
+        if (!iwm_w_full_t) {
+            iwm_w_full_t = t0;
+        }
+        iwm_w_poll = 2;
+    }
+}
+// a data write in write mode at t
+// docs/08 item 161: the last accesses of core 0 while the floppy is in use, kept when a written byte is late, so the
+// log shows where its microseconds went (inside which access, or between which two)
+#define IWM_TR_N 32
+static struct { uint64_t t0, t1; uint8_t k; } iwm_tr[IWM_TR_N];
+static uint32_t iwm_tr_i;
+static struct { uint64_t t; uint32_t work_ns, n; struct { int32_t a, b; uint8_t k; } e[IWM_TR_N]; } iwm_tr_kept[3];
+static uint32_t iwm_tr_kept_n;
+static void iwm_tr_keep(uint64_t t, uint32_t work_ns)
+{
+    if (iwm_tr_kept_n >= 3) {
+        return;
+    }
+    uint32_t q = iwm_tr_kept_n, n = 0;
+    iwm_tr_kept[q].t = t;
+    iwm_tr_kept[q].work_ns = work_ns;
+    for (uint32_t j = 0; j < IWM_TR_N; j++) {
+        uint32_t x = (iwm_tr_i + j) % IWM_TR_N;   // oldest first
+        if (!iwm_tr[x].t0) {
+            continue;
+        }
+        int64_t a = (int64_t)(iwm_tr[x].t0 - t), b = iwm_tr[x].t1 ? (int64_t)(iwm_tr[x].t1 - t) : 0;
+        iwm_tr_kept[q].e[n].a = (int32_t)(a * 10000000 / (int64_t)asc_hz());   // tenths of a microsecond
+        iwm_tr_kept[q].e[n].b = (int32_t)(b * 10000000 / (int64_t)asc_hz());
+        iwm_tr_kept[q].e[n].k = iwm_tr[x].k;
+        n++;
+    }
+    iwm_tr_kept[q].n = n;
+    iwm_tr_kept_n = q + 1;
+}
+// docs/08 item 167: the same for a nibble read over 26 us after the one before, inside a field: the first two and the
+// latest two, with the 68k block's address and the place in the field
+#define IWM_RG_N 4
+static struct { uint32_t gap_ns, pc, where, n; struct { int32_t a, b; uint8_t k; } e[IWM_TR_N]; } iwm_rg_kept[IWM_RG_N];
+static uint32_t iwm_rg_all;
+__attribute__((unused)) static void iwm_rg_keep(uint64_t t, uint32_t gap_ns, uint32_t pc, uint32_t where)
+{
+    uint32_t q = iwm_rg_all < 2 ? iwm_rg_all : 2 + (iwm_rg_all & 1), n = 0;
+    iwm_rg_all++;
+    iwm_rg_kept[q].gap_ns = gap_ns;
+    iwm_rg_kept[q].pc = pc;
+    iwm_rg_kept[q].where = where;
+    for (uint32_t j = 0; j < IWM_TR_N; j++) {
+        uint32_t x = (iwm_tr_i + j) % IWM_TR_N;   // oldest first
+        if (!iwm_tr[x].t0) {
+            continue;
+        }
+        int64_t a = (int64_t)(iwm_tr[x].t0 - t), b = iwm_tr[x].t1 ? (int64_t)(iwm_tr[x].t1 - t) : 0;
+        iwm_rg_kept[q].e[n].a = (int32_t)(a * 10000000 / (int64_t)asc_hz());   // tenths of a microsecond
+        iwm_rg_kept[q].e[n].b = (int32_t)(b * 10000000 / (int64_t)asc_hz());
+        iwm_rg_kept[q].e[n].k = iwm_tr[x].k;
+        n++;
+    }
+    iwm_rg_kept[q].n = n;
+}
+static void iwm_w_data(uint64_t t)
+{
+    iwm_w.bytes++;
+    iwm_w_note_wait();
+    uint64_t g = iwm_w_last ? t - iwm_w_last : ~0ull;
+    int first = g > asc_hz() / 2000;             // over 500 us since the last: the first byte of a run
+    if (iwm_w_ur_pending && !first) {
+        iwm_w.underrun++;                        // the chip ran dry in the middle of a run: a spoilt sector
+        iwm_w_run_bad = 1;
+        iwm_w_ur_pending = 0;
+    }
+    uint32_t tr = psmac_jit_translations(), rc = psmac_jit_rechecks;
+    if (iwm_w_poll == 0 && first) {
+        iwm_wc.unpolled_first++;                 // a run's first byte (the sync byte) goes in without a poll
+    } else if (iwm_w_poll == 0) {
+        iwm_w.unpolled++;
+    } else if (iwm_w_poll == 2) {
+        iwm_w.ignored++;
+    } else if (iwm_w_poll == 3) {
+        iwm_w.slack++;                           // the driver had to wait for the chip: it is ahead
+    }
+    if (first) {                                 // over 500 us: a new run (a sector, or a track's worth)
+        iwm_w_close_run();
+        iwm_w_run_open = 1;
+        iwm_k_clear();
+    } else {
+        uint32_t gap_ns = ticks_ns(g);
+        uint32_t wait_ns = iwm_w_full_t && iwm_w_full_t < t ? ticks_ns(t - iwm_w_full_t) : 0;
+        uint32_t work_ns = gap_ns > wait_ns ? gap_ns - wait_ns : 0;
+        int k = 0;
+        while (k < IWM_W_HIST - 1 && work_ns >= iwm_w_edge_ns[k]) {
+            k++;
+        }
+        iwm_w.hist[k]++;
+        if (work_ns >= 14800) {
+            iwm_w.late++;
+            iwm_w_run_bad = 1;
+            iwm_tr_keep(t, work_ns);
+            if (tr != iwm_w_tr_last) {
+                iwm_wc.translate++;
+            } else if (rc != iwm_w_rc_last) {
+                iwm_wc.recheck++;
+            } else {
+                iwm_wc.other++;
+            }
+        }
+        iwm_k_fold(work_ns >= 14800, g);
+        if (gap_ns > iwm_w_gap_max) {
+            iwm_w_gap_max = gap_ns;
+        }
+        if (work_ns > iwm_w_work_max) {
+            iwm_w_work_max = work_ns;
+            iwm_w_wait_max = iwm_w_gap_wait;
+            iwm_w_wait_errand = iwm_w_gap_errand;
+        }
+    }
+    iwm_w_tr_last = tr;
+    iwm_w_rc_last = rc;
+    iwm_w_last = t;
+    iwm_wr_t = t;
+    iwm_w_full_t = 0;
+    iwm_w_poll = 0;
+    iwm_w_gap_wait = 0;
+}
 static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, int write, uint32_t data, int posted)
 {
     if (!iwm_100us) { iwm_100us = asc_hz() / 10000; iwm_gap_ticks = (uint64_t)iwm_gap_ns * asc_hz() / 1000000000u; }
-    if (iwm_win_reset) { iwm_win_reset = 0; iwm_wait_max = iwm_rt_max = 0; iwm_sp_min = iwm_spn_min = iwm_rt_min = 0xffffffffu; }
+    if (iwm_win_reset) { iwm_win_reset = 0; iwm_wait_max = iwm_rt_max = 0; iwm_sp_min = iwm_spn_min = iwm_rt_min = 0xffffffffu; iwm_w_gap_max = iwm_w_work_max = iwm_w_wait_max = 0; }
     uint64_t t0 = asc_now();
     if (iwm_hold > t0) {                         /* the guard: the last read found a nibble too recently */
         uint64_t w0 = t0;
@@ -853,10 +1341,25 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
                     "so $%02x goes to the chip and the status register gives the ROM its own back (mac.iwmmode=keep to leave it)\n", iwm_mode_mac, iwm_mode_wire);
         data = m;
     }
-    if (write) { trace("IWM", 1, addr, se, size, data & 0xff); psmac_wire_write(se, 1, data & 0xff, posted); iwm_last_t = asc_now(); return 0; }
+    if (write) {
+        trace("IWM", 1, addr, se, size, data & 0xff);
+        if ((iwm_lines & 0xd0) == 0xd0 && iwm_nowait) {
+            psmac_wire_write_nowait(se, 1, data & 0xff);   // a byte to write: the 68k goes on at once (docs/08 item 156)
+        } else {
+            psmac_wire_write(se, 1, data & 0xff, posted);
+        }
+        iwm_last_t = asc_now();
+        if ((iwm_lines & 0xd0) == 0xd0) {        // Q6, Q7 and the motor: a byte for the data register
+            iwm_w_data(t0);
+        }
+        return 0;
+    }
     uint32_t r = psmac_wire_read(se, 1) & 0xff;
     uint64_t t1 = asc_now();
     iwm_last_t = t1;
+    if ((iwm_lines & 0xd0) == 0x90) {            // Q7 and the motor, Q6 low: the handshake register
+        iwm_w_poll_done(r, t0);
+    }
     if (iwm_mode_mac != 0xff && (iwm_lines & 0xc0) == 0x40 && (r & 0x1f) == iwm_mode_wire) r = (r & 0xe0) | iwm_mode_mac;   /* the status register: the ROM's mode */
     trace("IWM", 0, addr, se, size, r);
     if (IWM_DATA(iwm_lines)) {
@@ -865,10 +1368,39 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
         if (iwm_data_t && t1 - iwm_data_t < iwm_100us) {
             uint32_t sp = (uint32_t)(t1 - iwm_data_t);
             iwm_c.sp_n++; iwm_c.sp_t += sp; if (sp < iwm_sp_min) iwm_sp_min = sp;
+            uint32_t sp_ns = ticks_ns(sp);           // docs/08 item 157: over 14.8 us, a nibble may have gone by
+            iwm_rd_hist[sp_ns < 8000 ? 0 : sp_ns < 12000 ? 1 : sp_ns < 14800 ? 2 : sp_ns < 20000 ? 3 : 4]++;
             if (iwm_data_nib) { iwm_c.spn_n++; iwm_c.spn_t += sp; if (sp < iwm_spn_min) iwm_spn_min = sp; }
         }
         iwm_data_t = t1; iwm_data_nib = (r & 0x80) != 0;
+        if (r & 0x80) { iwm_fd_nibble(r, t1, iwm_nib_t && t1 - iwm_nib_t < asc_hz() ? ticks_ns(t1 - iwm_nib_t) : 1000000000u); }
         if (r & 0x80) { iwm_c.nibs++; iwm_nib_t = t1; if (iwm_gap_ticks) iwm_hold = t1 + iwm_gap_ticks; }
+        if (r & 0x80) {
+            // the work between two nibbles of a sector, by kind (docs/08 item 157)
+            if (iwm_k_rd_last && t1 - iwm_k_rd_last < iwm_100us) {
+                iwm_k_rd.bytes++;
+                iwm_k_rd.gap += t1 - iwm_k_rd_last;
+                for (int k = 0; k < IWM_K_N; k++) {
+                    iwm_k_rd.n[k] += iwm_k_gap_n[k];
+                    iwm_k_rd.t[k] += iwm_k_gap_t[k];
+                }
+            }
+            iwm_k_clear();
+            iwm_k_rd_last = t1;
+        }
+    }
+    if (t1 - dskerr_t >= asc_hz() / 1000) {      // the driver's DskErr ($142), looked at once a millisecond
+        int ok = 0;
+        int16_t de = (int16_t)(psmac_mac_rd32(0x140, &ok) & 0xffff);
+        dskerr_t = t1;
+        if (ok && de != dskerr_seen) {
+            dskerr_seen = de;
+            if (de <= -64 && de >= -83) {
+                dskerr_n[-64 - de]++;
+            } else if (de) {
+                dskerr_other++;
+            }
+        }
     }
     return r;
 }
@@ -883,16 +1415,87 @@ int psmac_se_floppy_busy(void)
 /* the service core: was a nibble read within 100 us before t (the driver in the middle of a sector)? */
 int psmac_se_iwm_stream(uint64_t t)
 {
-    uint64_t n = iwm_nib_t;
-    if (!n || !iwm_100us) return 0;
+    uint64_t n = iwm_nib_t, w = iwm_wr_t;
+    if (!iwm_100us) return 0;
+    if (w && (t < w || t - w < iwm_100us)) return 1;   /* a data write within 100 us: in the middle of a sector being written */
+    if (!n) return 0;
     return t < n || t - n < iwm_100us;
 }
 static uint32_t ticks_ns(uint64_t t) { uint64_t ns = t * 1000000000u / asc_hz(); return ns > 0xffffffffu ? 0xffffffffu : (uint32_t)ns; }
+// one line of the work of a byte (or a nibble) by kind, averaged over b of them (docs/08 items 156, 157)
+static void iwm_k_print(const char *what, uint32_t b, const uint32_t *n, const uint64_t *tt, uint64_t gp, int tail)
+{
+    static const char *const kn[IWM_K_N] = { "IWM polls", "IWM data", "SCC", "VIA", "other", "answered here" };
+    uint64_t in = 0;
+    if (!b) {
+        return;
+    }
+    kprintf("[PSMAC:IWM]   %s (%u): per byte", what, b);
+    for (int k = 0; k < IWM_K_N; k++) {
+        uint32_t ns = ticks_ns(tt[k] / b);
+        in += tt[k];
+        kprintf("%s %s %u.%u (%u.%u us)", k ? "," : "", kn[k], n[k] * 10 / b / 10, n[k] * 10 / b % 10, ns / 1000,
+                ns % 1000 / 100);
+    }
+    uint32_t out = gp > in ? ticks_ns((gp - in) / b) : 0, all = ticks_ns(gp / b);
+    kprintf("; outside them %u.%u us of %u.%u (the 68k's code, the fault's way in and out)", out / 1000, out % 1000 / 100,
+            all / 1000, all % 1000 / 100);
+    if (tail) {
+        kprintf(" | from the last value: VIA port A reads %u, SCC control reads %u", via_pa_cached, scc_cached);
+    }
+    kprintf("\n");
+}
 
 /* ---- translation ----------------------------------------------------------------------------
    One IIci-side access of the given size, read or written. Returns 1 when answered (locally or
    on the SE's bus), with the read value in *val. The caller handles addresses this file declines. */
+static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted);
 int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted)
+{
+    static int depth;
+    if (depth) {
+        return se_access_one(addr, size, write, data, val, posted);
+    }
+    if (!psmac_se_floppy_busy()) {
+        via15_run = 0;
+        return se_access_one(addr, size, write, data, val, posted);
+    }
+    uint32_t off = addr & 0x000fffffu;
+    int k = (addr & 0xff000000u) != 0x50000000u ? 4 : (off >= 0x16000 && off < 0x18000) ? (write ? 1 : 0)
+          : (off >= 0x4000 && off < 0x6000) ? 2 : (off < 0x2000 || (off >= 0x40000 && off < 0x42000)) ? 3 : 4;
+    uint64_t t0 = asc_now();
+    depth++;
+    iwm_k_local = 0;
+    via15_was = k == 3 && ((off >> 9) & 15) == 15;   // VIA1 register 15, local or not
+    uint32_t tr = iwm_tr_i++ % IWM_TR_N;
+    iwm_tr[tr].t0 = t0;
+    iwm_tr[tr].t1 = 0;
+    iwm_tr[tr].k = (uint8_t)k;
+    int handled = se_access_one(addr, size, write, data, val, posted);
+    depth--;
+    uint64_t t1 = asc_now();
+    iwm_tr[tr].t1 = t1;
+    if (iwm_k_local) {
+        iwm_tr[tr].k = 5;
+    }
+    if (via15_was) {                             // the ROM's delay routine: 17 reads and write-backs of port A
+        if (!via15_run++) {
+            via15_run_t0 = t0;
+        }
+        if (via15_run == 34) {
+            via15_note(t1 - via15_run_t0);
+        }
+    } else {
+        via15_run = 0;
+    }
+    if (iwm_k_local) {
+        k = 5;
+    }
+    iwm_k_gap_n[k]++;
+    iwm_k_gap_t[k] += t1 - t0;
+    return handled;
+}
+static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint32_t *val, int posted)
 {
     if ((addr & 0xff000000u) != 0x50000000u) {
         /* outside the I/O block: other slots, the IIci's extra spaces. Nothing there on an SE. */
@@ -928,6 +1531,31 @@ int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t 
         /* VIA1: register n at +n*0x200 on both machines */
         uint32_t reg = (off >> 9) & 15, se = SE_VIA + (reg << 9);
         if (write) {
+            if (reg == 15 && via15_local() && !psmac_adb_on()) {
+                // the read loops and the delay routine write port A back as they read it: a value whose pins are the
+                // ones already driven is not sent (register 15 has no side effect on a 6522; docs/08 item 157)
+                uint8_t o = via_ora, d = (uint8_t)data;
+                uint32_t wo = via_data(15, o), wn = via_data(15, d);
+                if (!snd_off) {
+                    wo &= 0xf0;
+                    wn &= 0xf0;
+                }
+                if (wo == wn) {
+                    uint64_t t0 = asc_now();
+                    via_ora = d;
+                    via_pa_wskip++;
+                    local_writes++;
+                    iwm_k_local = 1;
+                    trace("VIA", 1, addr, se, size, d);
+                    if (via15_run >= 2) {
+                        e_period(t0);
+                    }
+                    return 1;
+                }
+            }
+            if (reg == 3) {
+                via_pa_t = 0;                    // port A's local copy is out of date: a pin changed direction
+            }
             if (reg == 0) { via_orb = (uint8_t)data; xp_lines(data & 0xff); data = xp_wire_orb(data & 0xff); }
             else if (reg == 1 || reg == 15) via_ora = (uint8_t)data;
             else if (reg == 2) { xp.ddr0 = data & 1; via_ddrb = (uint8_t)data; }
@@ -963,6 +1591,43 @@ int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t 
                 level_lock(); psmac_adb_via_feed(f & 2 ? 13 : 0, x); level_unlock();
             }
         }
+        if (reg == 15 && !adb && via15_local()) {
+            // Every Sony loop reads port A: the track writer for the SCC's W/REQ (bit 7), the read loops and the delay
+            // routine as a read and a write-back. While the floppy is in use it gets the last raw value through the
+            // same fix-ups. Inside a sector or a track (a byte written or a nibble read in the last 100 us) the value
+            // is used whatever its age and nothing is fetched: on the owner's SE the two late bytes of a format's
+            // track, each of which ended it with an underrun, were the two that met the once-a-millisecond fetch
+            // (docs/08 item 158). Between sectors it is fetched again without waiting when a millisecond old, and
+            // read on the wire when two.
+            uint64_t now = asc_now();
+            int mid = psmac_se_iwm_stream(now);
+            if (via_pa_t && (mid || now - via_pa_t < asc_hz() / 500)) {
+                // A pin the ROM drives reads as its latch says (PA5, the head select: the driver changes it before
+                // each side's track), so a write of port A does not put the copy out of date: on the owner's SE the
+                // late byte that ended a format's track was its second, whose port A read went to the wire because
+                // the head select had just been written (docs/08 item 159)
+                uint32_t out = via_ddra & 0x20;
+                r = via_read_fix(reg, (via_pa_raw & ~out) | (via_data(15, via_ora) & out));
+                via_pa_cached++;
+                iwm_k_local = 1;
+                if (!mid && now - via_pa_t >= asc_hz() / 1000) {
+                    psmac_wire_read_nowait(se, 1, &via_pa_raw);
+                    via_pa_t = now;
+                }
+                trace("VIA", 0, addr, se, size, r);
+                if (via15_run >= 2) {             // the delay routine alone keeps the E period (item 164)
+                    e_period(now);
+                }
+            } else {
+                uint32_t raw = psmac_wire_read(se, 1) & 0xff;
+                via_pa_raw = (uint8_t)raw;
+                via_pa_t = asc_now();
+                r = via_read_fix(reg, raw);
+                trace("VIA", 0, addr, se, size, r);
+            }
+            *val = size == 1 ? r : size == 2 ? r << 8 | r : r << 24 | r << 16 | r << 8 | r;
+            return 1;
+        }
         r = via_read_fix(reg, psmac_wire_read(se, 1) & 0xff);
         if (reg == 0) r = xp_read(r);
         if (adb) { level_lock(); r = psmac_adb_via_read_post(reg, r); store_level(se_wire_ipl); level_unlock(); }
@@ -978,10 +1643,81 @@ int psmac_se_access(uint32_t addr, int size, int write, uint32_t data, uint32_t 
         /* SCC: B control, A control, B data, A data at +0, +2, +4, +6 on the IIci; the SE reads
            them at $9FFFF8 (upper byte) and writes them at $BFFFF9 (lower byte) */
         uint32_t ch = off & 6;
+        if (write && ch < 4 && !psmac_board_plus) {
+            // The Sony loops write 3 to channel A's control register and read RR3 (interrupts pending) once every few
+            // bytes: while the floppy is in use the pair is answered as one from the last RR3, the pair sent again
+            // without waiting at most once a millisecond (docs/08 item 157). A held 3 goes out before any other write.
+            int k = (int)(ch >> 1);
+            if (scc_ptr3_held[k]) {
+                scc_ptr3_held[k] = 0;
+                psmac_wire_write(0xBFFFF9u + ch, 1, 3, posted);
+            }
+            if ((data & 0xff) == 3 && iwm_nowait && psmac_se_floppy_busy()) {
+                scc_ptr3_held[k] = 1;
+                iwm_k_local = 1;
+                local_writes++;
+                trace("SCC", 1, addr, 0xBFFFF9u + ch, size, 3);
+                return 1;
+            }
+        }
+        if (!write && ch < 4 && !psmac_board_plus && scc_ptr3_held[ch >> 1]) {
+            int k = (int)(ch >> 1);
+            uint64_t now = asc_now();
+            scc_ptr3_held[k] = 0;
+            int mid = psmac_se_iwm_stream(now);  // inside a sector: the last value, and nothing fetched (item 158)
+            if (iwm_nowait && psmac_se_floppy_busy() && scc_rr3_t[k] && (mid || now - scc_rr3_t[k] < asc_hz() / 200)) {
+                r = scc_rr3[k];
+                scc_rr3_cached++;
+                iwm_k_local = 1;
+                if (!mid && now - scc_rr3_t[k] >= asc_hz() / 1000) {
+                    psmac_wire_write_nowait(0xBFFFF9u + ch, 1, 3);
+                    psmac_wire_read_nowait(0x9FFFF8u + ch, 1, &scc_rr3[k]);
+                    scc_rr3_t[k] = now;
+                }
+            } else {
+                psmac_wire_write(0xBFFFF9u + ch, 1, 3, 0);
+                r = psmac_wire_read(0x9FFFF8u + ch, 1) & 0xff;
+                scc_rr3[k] = (uint8_t)r;
+                scc_rr3_t[k] = now;
+            }
+            trace("SCC", 0, addr, 0x9FFFF8u + ch, size, r);
+            *val = size == 1 ? r : r << 8 | r;
+            return 1;
+        }
         if (write) {
             if (psmac_board_plus) data = psmac_plus_scc_write(ch, data & 0xff);   /* the register pointer followed, WR15's DCD enable kept off (the Plus's mouse) */
             trace("SCC", 1, addr, 0xBFFFF9u + ch, size, data & 0xff); psmac_wire_write(0xBFFFF9u + ch, 1, data & 0xff, posted);
+            if (ch < 4) { scc_ctl_t[ch >> 1] = 0; scc_ctl_ptr[ch >> 1] = 1; }   // the next control read may be another register's
             if (psmac_board_plus) psmac_plus_scc_written();
+            return 1;
+        }
+        if (iwm_nowait && ch < 4 && !psmac_board_plus && psmac_se_iwm_writing()) {
+            /* The floppy's write loops read an SCC control register (RR0, no side effects) every other byte, and the
+               IIci's track writer a second one after it, each a whole round trip to the wire inside a 16 us byte.
+               While the IWM writes, the last value read is given at once if it is under 5 ms old, and a fresh read
+               goes out without being waited for at most once a millisecond (docs/08 items 156, 157). */
+            uint64_t now = asc_now();
+            int k = ch >> 1;
+            int mid = psmac_se_iwm_stream(now);  // inside a sector: the last value, and nothing fetched (item 158)
+            if (scc_ctl_t[k] && (mid || now - scc_ctl_t[k] < asc_hz() / 200)) {
+                r = scc_ctl[k];
+                scc_cached++;
+                iwm_k_local = 1;
+                if (!mid && now - scc_ctl_t[k] >= asc_hz() / 1000) {   // a fresh one once a millisecond at most, between sectors
+                    psmac_wire_read_nowait(0x9FFFF8u + ch, 1, &scc_ctl[k]);
+                    scc_ctl_t[k] = now;
+                }
+            } else {
+                r = psmac_wire_read(0x9FFFF8u + ch, 1) & 0xff;
+                if (scc_ctl_ptr[k]) {
+                    scc_ctl_ptr[k] = 0;          // after a write: perhaps not RR0, so not kept
+                } else {
+                    scc_ctl[k] = (uint8_t)r;
+                    scc_ctl_t[k] = now;
+                }
+            }
+            trace("SCC", 0, addr, 0x9FFFF8u + ch, size, r);
+            *val = size == 1 ? r : r << 8 | r;
             return 1;
         }
         r = psmac_wire_read(0x9FFFF8u + ch, 1) & 0xff;
@@ -1848,6 +2584,84 @@ static void se_overlay_off(void)
     psmac_wire_write(SE_VIA + 15 * 0x200, 1, 0x48, 0);
     psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x58, 0);
 }
+/* Which internal floppy connector has the drive (docs/08 item 154). The SE has two internal floppy connectors, and
+   port A bit 4 (vDriveSel) chooses between them while the IWM enables the internal drive (ENABLE1); the IIci ROM
+   knows of one internal drive and leaves the bit alone, so the board layer drives it. Until 30 November 2026 it was
+   always 0, which is the connector MAME's macse models; on the owner's SE the drive sits on the lower connector and
+   was never seen with 0, so 0 is the upper one there and 1 the lower. Rather than trust either, the drive is asked:
+   with ENABLE1 and each level, the drive's sense line for register 7 (CA2-CA0 = 111, SEL = 0: /DRVIN, low when a
+   drive is attached; an empty connector leaves the line pulled high), register 6 (110, SEL = 0: SIDES, high for a
+   double-sided drive) and register 8 (000, SEL = 1: /CSTIN, low with a disk in place). A level whose drive answers
+   wins; if both answer, the one with a disk, else the lower; if none, 0 as before. Done once, before the 68k's first instruction, on the wire as the ROM would (IWM registers at
+   $DFE1FF + n*$200: 0-7 the phase lines CA0 CA1 CA2 LSTRB off/on, 8-9 motor off/on, 10 drive 1, 12-15 Q6/Q7 off/on);
+   LSTRB stays low, so no command reaches the drive and its motor does not turn. */
+#define SE_IWM 0xDFE1FFu
+static void iwm_touch(int n) { (void)psmac_wire_read(SE_IWM + ((uint32_t)n << 9), 1); }
+static void se_wait_us(uint32_t us)
+{
+    uint64_t t0 = asc_now(), d = asc_hz() / 1000000u * us;
+    while (asc_now() - t0 < d) {
+        __asm__ volatile("yield");
+    }
+}
+// the sense line of drive register reg (0-15) with port A bit 4 at level: 0 or 1, the majority of five reads
+static int se_drive_sense(int level, int reg)
+{
+    psmac_wire_write(SE_VIA + 15 * 0x200, 1, 0x48 | (level ? 0x10 : 0) | (reg & 8 ? 0x20 : 0), 0);   // PA6 main screen, PA3 main sound buffer, PA5 SEL
+    psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x78, 0);                                              // PA3-PA6 driven
+    iwm_touch(6);                                                                                   // LSTRB low
+    iwm_touch(reg & 1 ? 1 : 0);
+    iwm_touch(reg & 2 ? 3 : 2);
+    iwm_touch(reg & 4 ? 5 : 4);
+    iwm_touch(10);                                                                                  // ENABLE1: the internal drive
+    iwm_touch(9);                                                                                   // motor on: the drive enabled
+    iwm_touch(14);                                                                                  // Q7 low
+    se_wait_us(20);
+    int ones = 0;
+    for (int i = 0; i < 5; i++) {
+        ones += (psmac_wire_read(SE_IWM + (13u << 9), 1) & 0x80) ? 1 : 0;                         // Q6 high: the status register, bit 7 the sense line
+        se_wait_us(5);
+    }
+    return ones >= 3;
+}
+static const char *se_drive_where(int level) { return level ? "the lower connector" : "the upper connector"; }
+static void se_drive_probe(void)
+{
+    if (psmac_board_plus) {
+        return;                                     // PA4 is the overlay there
+    }
+    int present[2], disk[2];
+    for (int l = 0; l < 2; l++) {
+        // a drive: /DRVIN low and SIDES high (every SE internal drive is double-sided), which a sense line left
+        // floating by an empty connector cannot show both of
+        present[l] = !se_drive_sense(l, 7) && se_drive_sense(l, 6);
+        disk[l] = present[l] && !se_drive_sense(l, 8);
+    }
+    iwm_touch(8);                                   // motor off
+    iwm_touch(12);                                  // Q6 low
+    psmac_wire_write(SE_VIA + 3 * 0x200, 1, 0x00, 0);   // port A as the reset left it: inputs
+    int pick = 0;
+    const char *why;
+    if (se_drvsel_opt < 2) {
+        pick = se_drvsel_opt;
+        why = "chosen by mac.sedrive";
+    } else if (present[0] && present[1]) {
+        pick = disk[0] && !disk[1] ? 0 : 1;
+        why = "two drives: the one with a disk, else the lower";
+    } else if (present[1]) {
+        pick = 1;
+        why = "the only drive";
+    } else if (present[0]) {
+        why = "the only drive";
+    } else {
+        why = "no drive answered on either: 0, as before";
+    }
+    se_drvsel = (uint8_t)pick;
+    kprintf("[PSMAC:SE] floppy: internal drive on %s (vDriveSel %d), %s | level 0: %s%s, level 1: %s%s "
+            "(mac.sedrive=0|1 forces one)\n", se_drive_where(pick), pick, why,
+            present[0] ? "a drive" : "no drive", present[0] ? (disk[0] ? " with a disk" : ", no disk") : "",
+            present[1] ? "a drive" : "no drive", present[1] ? (disk[1] ? " with a disk" : ", no disk") : "");
+}
 void psmac_se_start(void)
 {
     if (!psmac_board_se || psmac_board_solo) {
@@ -1873,6 +2687,7 @@ void psmac_se_start(void)
     psmac_scsidev_bus(&se_scsi_wire, 0);
     scsi_probe();
     rtc_probe();
+    se_drive_probe();
     spd_service();                                /* the 400K drive's speed for tracks 0-15, before the 68k starts (on the 128K and 512K) */
     __asm__ volatile("dmb ish" ::: "memory");
     se_ready = 1;
@@ -1946,6 +2761,7 @@ void psmac_se_options(const char *args)
     }
     if ((tok = find_token(args, "mac.pram8a="))) { tok += 11; if (tok[0] == 'k') xp.keep = 1; }
     if ((tok = find_token(args, "mac.sepram="))) { tok += 11; if (tok[0] == 'c') xp.chip_off = 1; }
+    if ((tok = find_token(args, "mac.sedrive="))) { tok += 12; se_drvsel_opt = tok[0] == '0' ? 0 : tok[0] == '1' ? 1 : 2; }   /* the SE's internal floppy connector (se_drive_probe) */
     if ((tok = find_token(args, "mac.sepa4="))) { tok += 10; se_pa4_sim = tok[0] == '1'; }   /* the testbed: port A bit 4 read as 1 while an input (the IIci with parity) */
     if ((tok = find_token(args, "mac.rtcsim="))) { tok += 11; if (tok[0] == 'd') xp.sim_dead = 1; }   /* the testbed: the clock chip read as one that never answers */
     if ((tok = find_token(args, "mac.selinefault="))) {   /* the testbed: N (stuck high), N,M (N follows M) or N&M (joined, 0 wins) on the wire to the SE's RAM */
@@ -1990,6 +2806,12 @@ void psmac_se_options(const char *args)
     if ((tok = find_token(args, "mac.sesound="))) { tok += 12; snd_off = tok[0] == 'o' && tok[1] == 'f'; }
     /* the floppy (docs/08 item 146): the IWM's read guard in ns (0 off); a speaker half only when no IWM access
        came in the last N us (0: between the Mac's cycles); the 400K drive's speed (on, off, +N/-N); its wait */
+    if ((tok = find_token(args, "mac.iwmnowait=")) && tok[14] == 'o' && tok[15] == 'f') {
+        iwm_nowait = 0;                          // docs/08 item 156: the floppy's writes waited for, as before
+    }
+    if ((tok = find_token(args, "mac.sevia15=")) && tok[12] == 'w') {
+        sevia15_wire = 1;                        // docs/08 item 157: port A on the wire while the floppy is in use
+    }
     if ((tok = find_token(args, "mac.iwmgap="))) { uint32_t v = 0; for (tok += 11; *tok >= '0' && *tok <= '9'; tok++) v = v * 10 + (uint32_t)(*tok - '0'); if (v <= 10000000) iwm_gap_ns = v; }   /* up to 10 ms: the testbed's reads are a millisecond apart */
     if ((tok = find_token(args, "mac.iwmsound="))) { uint32_t v = 0; for (tok += 13; *tok >= '0' && *tok <= '9'; tok++) v = v * 10 + (uint32_t)(*tok - '0'); if (v <= 100000) snd_iwm_quiet_us = v; }
     if ((tok = find_token(args, "mac.floppyspeed="))) {
@@ -2008,6 +2830,65 @@ void psmac_se_options(const char *args)
 
 /* the heartbeat, while the floppy is in use: the IWM's figures of the last five seconds (iwm_access), the
    driver's own error count and last error, the 400K drive's speed */
+static void iwm_tr_print(void)
+{
+    static const char kc[] = "PDSVOL";              // IWM poll, IWM data, SCC, VIA on the wire, other, answered here
+    for (uint32_t q = 0; q < iwm_tr_kept_n; q++) {  // in every report: a log saved later still has them
+        kprintf("[PSMAC:IWM]   late byte %u (%u.%u us of work): core 0's accesses before it, each as start>end in us "
+                "before the byte's write (P poll, D data, V VIA on the wire, S SCC, L answered here, O other):", q + 1,
+                iwm_tr_kept[q].work_ns / 1000, iwm_tr_kept[q].work_ns % 1000 / 100);
+        for (uint32_t j = 0; j < iwm_tr_kept[q].n; j++) {
+            int32_t a = -iwm_tr_kept[q].e[j].a, b = -iwm_tr_kept[q].e[j].b;
+            kprintf(" %c%d.%d>%d.%d", kc[iwm_tr_kept[q].e[j].k < 6 ? iwm_tr_kept[q].e[j].k : 4], a / 10, a % 10, b / 10,
+                    b % 10);
+        }
+        kprintf("\n");
+    }
+}
+static void iwm_fd_print(void)
+{
+    static const char kc[] = "PDSVOL";
+    if (!iwm_fd.a_marks && !iwm_fd.d_marks) {
+        return;
+    }
+    kprintf("[PSMAC:IWM]   what the reads returned, field by field: address fields %u (good %u; end marks out of place %u, "
+            "a nibble that is no code %u, bad checksum %u; with a nibble over 26 us after the one before %u; left unfinished "
+            "%u) | data fields %u (whole, every nibble a code %u; whole with a nibble that is no code %u, %u such nibbles; "
+            "end marks early %u, not found %u; with a nibble over 26 us %u, %u such nibbles; left unfinished %u) | D5 AA "
+            "and then neither mark %u\n",
+            iwm_fd.a_marks, iwm_fd.a_ok, iwm_fd.a_end, iwm_fd.a_inv, iwm_fd.a_ck, iwm_fd.a_long, iwm_fd.a_left,
+            iwm_fd.d_marks, iwm_fd.d_ok, iwm_fd.d_inv, iwm_fd.d_inv_n, iwm_fd.d_early, iwm_fd.d_end, iwm_fd.d_long,
+            iwm_fd.d_long_n, iwm_fd.d_left, iwm_fd.odd_mark);
+    kprintf("[PSMAC:IWM]   nibble to nibble inside the fields (16 us on the disk): under 12 us %u, 12-14 %u, 14-18 %u, 18-22 %u, "
+            "22-26 %u, over 26 %u", iwm_fd.iv_h[0], iwm_fd.iv_h[1], iwm_fd.iv_h[2], iwm_fd.iv_h[3], iwm_fd.iv_h[4], iwm_fd.iv_h[5]);
+    if (iwm_fd.early_n) {
+        kprintf(" | data fields that ended early, after");
+        for (uint32_t j = 0; j < iwm_fd.early_n; j++) kprintf(" %u", iwm_fd.early_pos[j]);
+        kprintf(" nibbles (%u in a whole one)", IWM_FD_DATA);
+    }
+    kprintf("\n");
+    uint32_t nb = iwm_fd.bad_n < IWM_FD_BAD ? iwm_fd.bad_n : IWM_FD_BAD;
+    for (uint32_t q = 0; q < nb; q++) {
+        kprintf("[PSMAC:IWM]   a bad address field (%s): nibbles and the us after the one before:",
+                iwm_fd.bad[q].why == 1 ? "end marks out of place" : iwm_fd.bad[q].why == 2 ? "no code" : "checksum");
+        for (int j = 0; j < 7; j++) {
+            kprintf(" %02x/%u.%u", iwm_fd.bad[q].nib[j], iwm_fd.bad[q].iv[j] / 10, iwm_fd.bad[q].iv[j] % 10);
+        }
+        kprintf("\n");
+    }
+    uint32_t ng = iwm_rg_all < IWM_RG_N ? iwm_rg_all : IWM_RG_N;
+    for (uint32_t q = 0; q < ng; q++) {
+        kprintf("[PSMAC:IWM]   slow nibble (%u.%u us after the one before, nibble %u of %s field, 68k block %08x; %u so far): "
+                "core 0's accesses before it, start>end in us before the read:", iwm_rg_kept[q].gap_ns / 1000,
+                iwm_rg_kept[q].gap_ns % 1000 / 100, iwm_rg_kept[q].where & 0xffff,
+                (iwm_rg_kept[q].where >> 16) == 3 ? "an address" : "a data", iwm_rg_kept[q].pc, iwm_rg_all);
+        for (uint32_t j = 0; j < iwm_rg_kept[q].n; j++) {
+            int32_t a = -iwm_rg_kept[q].e[j].a, b = -iwm_rg_kept[q].e[j].b;
+            kprintf(" %c%d.%d>%d.%d", kc[iwm_rg_kept[q].e[j].k < 6 ? iwm_rg_kept[q].e[j].k : 4], a / 10, a % 10, b / 10, b % 10);
+        }
+        kprintf("\n");
+    }
+}
 static void iwm_report(void)
 {
     static struct { uint32_t acc, reads, nibs, waits, sp_n, spn_n; uint64_t wait_t, sp_t, spn_t, rt_t; } last;
@@ -2018,6 +2899,7 @@ static void iwm_report(void)
     uint32_t sp_n = iwm_c.sp_n - last.sp_n, spn_n = iwm_c.spn_n - last.spn_n;
     uint64_t sp_t = iwm_c.sp_t - last.sp_t, spn_t = iwm_c.spn_t - last.spn_t, rt_t = iwm_c.rt_t - last.rt_t, wait_t = iwm_c.wait_t - last.wait_t;
     uint32_t sp_min = iwm_sp_min, spn_min = iwm_spn_min, rt_min = iwm_rt_min, rt_max = iwm_rt_max, wait_max = iwm_wait_max;
+    uint32_t w_gap_max = iwm_w_gap_max, w_work_max = iwm_w_work_max, w_wait_max = iwm_w_wait_max, w_errand = iwm_w_wait_errand;
     __builtin_memcpy(&last, &iwm_c, sizeof last);
     iwm_win_reset = 1;
     kprintf("[PSMAC:IWM] %u IWM accesses in 5 s (motor %s), %u data-register reads, %u of them a nibble | data reads under 100 us apart: %u, min %u avg %u ns; "
@@ -2027,6 +2909,99 @@ static void iwm_report(void)
             spn_n, spn_n ? ticks_ns(spn_min) : 0, spn_n ? ticks_ns(spn_t / spn_n) : 0,
             reads ? ticks_ns(rt_min) : 0, reads ? ticks_ns(rt_t / reads) : 0, reads ? ticks_ns(rt_max) : 0,
             iwm_gap_ns, waits, ticks_ns(wait_t) / 1000, waits ? ticks_ns(wait_max) : 0);
+    {   // the IWM in write mode (iwm_w_data, above)
+        static struct { uint32_t bytes, polls, full, underrun, unpolled, ignored, slack, runs, runs_bad, late, hist[IWM_W_HIST]; } wl;
+        uint32_t bytes = iwm_w.bytes - wl.bytes;
+        if (bytes) {
+            uint32_t h[IWM_W_HIST];
+            for (int k = 0; k < IWM_W_HIST; k++) {
+                h[k] = iwm_w.hist[k] - wl.hist[k];
+            }
+            kprintf("[PSMAC:IWM]   writing: %u bytes in %u runs (%u with a late byte or an underrun), %u polls of the handshake "
+                    "register (%u found the buffer full, %u showed an underrun), %u bytes after waiting for the chip, %u unpolled, "
+                    "%u after a poll that said full | the work of a byte: under 8 us %u, 8-12 %u, 12-14.8 %u, 14.8-20 %u, 20-32 %u, "
+                    "over 32 %u; the longest %u.%u us (gap %u.%u us), its longest wait for the service core %u.%u us behind %s\n",
+                    bytes, iwm_w.runs - wl.runs, iwm_w.runs_bad - wl.runs_bad, iwm_w.polls - wl.polls, iwm_w.full - wl.full,
+                    iwm_w.underrun - wl.underrun, iwm_w.slack - wl.slack, iwm_w.unpolled - wl.unpolled,
+                    iwm_w.ignored - wl.ignored, h[0], h[1], h[2], h[3], h[4], h[5],
+                    w_work_max / 1000, w_work_max % 1000 / 100, w_gap_max / 1000, w_gap_max % 1000 / 100,
+                    w_wait_max / 1000, w_wait_max % 1000 / 100, psmac_errand_name((int)w_errand));
+        }
+        __builtin_memcpy(&wl, &iwm_w, sizeof wl);
+        // the same since the start, in every report once anything was written, so that a log saved minutes after a
+        // failed write still has it (a 64 KB log holds about a minute and a half of reports)
+        static uint32_t all_work_max, all_gap_max, all_wait_max, all_errand;
+        if (w_work_max > all_work_max) {
+            all_work_max = w_work_max;
+            all_gap_max = w_gap_max;
+            all_wait_max = w_wait_max;
+            all_errand = w_errand;
+        }
+        if (iwm_w.bytes) {
+            kprintf("[PSMAC:IWM]   writes since the start: %u bytes in %u runs (%u with a late byte or an underrun), "
+                    "%u underruns in the middle of a run (%u at a run's end, as a write ends), %u unpolled (%u first bytes "
+                    "of a run, as the driver writes them), %u after a poll that said full | the work of a byte: "
+                    "14.8-20 us %u, 20-32 %u, over 32 %u (with a JIT translation in it %u, a re-check of translated code "
+                    "%u, neither %u); the longest %u.%u us (gap %u.%u us), its longest wait for the service core %u.%u us "
+                    "behind %s | the floppy code translated before the 68k started: %u blocks\n",
+                    iwm_w.bytes, iwm_w.runs, iwm_w.runs_bad, iwm_w.underrun, iwm_wc.underrun_end, iwm_w.unpolled,
+                    iwm_wc.unpolled_first, iwm_w.ignored, iwm_w.hist[3], iwm_w.hist[4], iwm_w.hist[5],
+                    iwm_wc.translate, iwm_wc.recheck, iwm_wc.other, all_work_max / 1000, all_work_max % 1000 / 100,
+                    all_gap_max / 1000, all_gap_max % 1000 / 100, all_wait_max / 1000, all_wait_max % 1000 / 100,
+                    psmac_errand_name((int)all_errand), psmac_iwm_prewarmed);
+            iwm_k_print("a written byte", iwm_k_all.bytes, iwm_k_all.n, iwm_k_all.t, iwm_k_all.gap, 1);
+            iwm_k_print("the late bytes", iwm_k_late.bytes, iwm_k_late.n, iwm_k_late.t, iwm_k_late.gap, 0);
+        }
+    }
+    if (iwm_rd_hist[0] + iwm_rd_hist[1] + iwm_rd_hist[2] + iwm_rd_hist[3] + iwm_rd_hist[4]) {
+        // the read side (docs/08 item 157)
+        kprintf("[PSMAC:IWM]   reads since the start: %u nibbles, the gaps between data-register reads in a sector: under 8 us %u, "
+                "8-12 %u, 12-14.8 %u, 14.8-20 %u, over 20 %u (%u over 14.8 us: a nibble may have gone by) | DskErr values seen "
+                "(changes of the word, looked at once a millisecond):",
+                iwm_c.nibs, iwm_rd_hist[0], iwm_rd_hist[1], iwm_rd_hist[2], iwm_rd_hist[3], iwm_rd_hist[4],
+                iwm_rd_hist[3] + iwm_rd_hist[4]);
+        int any = 0;
+        for (int i = 0; i < 20; i++) {
+            if (dskerr_n[i]) {
+                kprintf(" %d x%u", -64 - i, dskerr_n[i]);
+                any = 1;
+            }
+        }
+        if (dskerr_other) {
+            kprintf(" others x%u", dskerr_other);
+            any = 1;
+        }
+        kprintf("%s\n", any ? "" : " none");
+        iwm_k_print("a nibble read", iwm_k_rd.bytes, iwm_k_rd.n, iwm_k_rd.t, iwm_k_rd.gap, 0);
+    }
+    if (via_pa_cached || via_pa_wskip || scc_rr3_cached || via15_delay.n) {
+        uint32_t f = ticks_ns(via15_delay.first), mn = ticks_ns(via15_delay.min), mx = ticks_ns(via15_delay.max);
+        uint32_t av = via15_delay.n ? ticks_ns(via15_delay.sum / via15_delay.n) : 0;
+        { extern uint32_t psmac_bus_floppy_turns(void); static uint32_t ft_last; uint32_t ft = psmac_bus_floppy_turns();
+          if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
+        iwm_tr_print();
+        iwm_fd_print();
+        if (iwm_jm_all) {                        // in every report once there is one (docs/08 item 163)
+            kprintf("[PSMAC:IWM]   68k code translated inside a sector or a track: %u blocks so far; the first at", iwm_jm_all);
+            for (uint32_t j = 0; j < iwm_jm_n; j++) {
+                kprintf(" %08x", iwm_jm_pc[j]);
+            }
+            if (iwm_jm_all > IWM_JM_N) {
+                uint32_t n = iwm_jm_all - IWM_JM_N < IWM_JM_L ? iwm_jm_all - IWM_JM_N : IWM_JM_L;
+                kprintf("; the latest");
+                for (uint32_t j = iwm_jm_all - n; j < iwm_jm_all; j++) {
+                    kprintf(" %08x", iwm_jm_last[j % IWM_JM_L]);
+                }
+            }
+            kprintf("\n");
+        }
+        kprintf("[PSMAC:IWM]   answered here while the floppy is in use: VIA port A reads %u, its writes not sent (no pin "
+                "changed) %u, SCC RR3 after a pointer 3 %u, SCC control reads while writing %u | the ROM's delay routine "
+                "($4086FDDC, 17 reads and write-backs of port A): %u times, the first %u.%u us, %u.%u-%u.%u, %u.%u on average "
+                "(a IIci's about 45-55 us)\n",
+                via_pa_cached, via_pa_wskip, scc_rr3_cached, scc_cached, via15_delay.n, f / 1000, f % 1000 / 100,
+                mn / 1000, mn % 1000 / 100, mx / 1000, mx % 1000 / 100, av / 1000, av % 1000 / 100);
+    }
     /* the driver's own count of failed reads and writes (SonyVars+250, raised at $4086D36C before each retry)
        and its last error (DskErr, $142: the IIci driver writes it only when a call fails) */
     int ok1 = 0, ok2 = 0, ok3 = 0; uint32_t sv = psmac_mac_rd32(0x134, &ok1);

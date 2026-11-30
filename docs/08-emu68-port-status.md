@@ -7847,3 +7847,394 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      the end, every result 0.
    - Not yet seen on the SE itself; why the mixer answered empty in the first place no longer matters to the quit.
 
+153. **The floppy's writes on the PiStorm: the IIci ROM's write loop, the wire's latency, and what the heartbeat now
+   says while the IWM writes (29 November 2026).** A note from the PiStorm community, passed on by the owner, put the
+   budget plainly: an 800K drive's bit cell is 2 us, a GCR byte 16 us, the IWM holds one byte besides its shift
+   register, and its write loop (the SE ROM's at $4369C0) polls bit 7 of the handshake register and writes the next
+   byte when it is set, never looking at bit 6, which is the chip's own report of an underrun. So the work of one
+   byte on the PiStorm, polls included, must stay under about 15 us, or a sector is written wrong and nothing on the
+   Mac notices; an overrun (a byte written while the buffer is full) can only come from a skipped poll or a status
+   that the forwarding made stale.
+   - *The IIci ROM's write loop,* which is what runs here, is the same loop: $40870274 to $40870346, sync byte $AA
+     to $400(a0), a0 the IWM's base plus $1A00 (Q6 high: with Q7 high, the data register in write mode), polls of
+     (a3), a3 the base plus $1800 (Q6 low: with Q7 high, the handshake register), `bpl` on bit 7, eight data
+     writes to a turn. Among them one SCC write and one SCC read (a6 and a5, SCCWr and SCCRd plus 2: the driver
+     looks after the serial port while it writes), and now and then a read of the IWM's base; the interrupt mask is
+     at 7 for the sector. Between sectors a delay of 17 read-modify-writes of VIA1's $1E00 ($4086FDDC). So a byte
+     costs at least two bus cycles (one poll, one write) and a turn of eight 18; the closest two data writes come
+     with three cycles between them (an SCC write and a poll).
+   - *The wire's latency.* Each of those is an access the JIT's core 0 cannot make itself: a data abort, the
+     board layer (`iwm_access`), the request handed to the service core's slot, the cycle on the GPIO (about one
+     microsecond on a PiStorm), the reply; core 0 waits for every one, writes included, so a write can never
+     overtake the poll before it and no handshake can be stale. The long steps the heartbeat's "service loop" line
+     lists (network up to a millisecond, the card's writeback, the display, USB) are core 3's, not the wire's: they
+     delay no bus cycle. What the wire's service core does besides the Mac's requests: the interrupt poll (one
+     cycle every 50 us), the SE speaker's halves (185 byte writes, with the Mac's request served between any two),
+     the screen's rows and ADB (both put off while the floppy is in use, item 146), the serial log (16 characters
+     a turn), and the heartbeat, which waited while the floppy was in use, but by one period at most: in a copy
+     longer than ten seconds it ran in the middle of the IWM's work and held the wire for its whole report. That was
+     the one hazard of more than a microsecond or two. The read guard (`mac.iwmgap`, item 146) holds an access only
+     after a read of the data register (Q6 and Q7 low) that returned a byte: the write loop's polls read the
+     handshake register (Q7 high) and are never held.
+   - *The change.* The heartbeat now never starts while the IWM is writing (a data write in write mode within the
+     last 2 ms; a write lasts a sector, or a track when formatting, so it is put off by milliseconds), and the
+     interrupt poll is skipped then (every request of the Mac's brings the level back anyway, and the mask is at 7).
+     Core 0 counts the write mode (`psmac_board_se.c`, `iwm_w_*`; Q7, Q6 and the motor line as the accesses set
+     them): bytes; runs of writes (a gap over 500 us starts a new one: a sector, or a track's worth); polls of the
+     handshake register, those that found the buffer full, and those that showed the underrun bit (bit 6 clear) in a
+     run; bytes written after waiting for the chip (the driver was ahead: slack); data writes with no poll since the
+     last one, and after a poll that said full (both should stay 0: the forwarding's own proof); the work of each
+     byte (the time since the last data write less the time spent polling a full buffer) in steps (under 8 us,
+     8-12, 12-14.8, 14.8-20, 20-32, over 32), the longest, its gap, and the longest wait for the service core
+     inside it with what that core was doing. The heartbeat prints them as `[PSMAC:IWM]   writing: ...` after the
+     IWM's line when bytes were written. The stalls line (item 146) counts a request in the middle of a sector being
+     written as it does one in a sector being read.
+   - *Tested.* The counters on the host (`tools/iwm_write_test.sh`, run by `make -C mac check`: the block cut from
+     the kernel's source and driven by a model of the chip, a byte out every 16 us, one held, the underrun bit
+     cleared when the shifter finishes with the buffer empty; 15 checks): a driver with 4 us of work a byte waits
+     for the chip before nearly every byte, no late byte, no underrun, no run marked bad; a hold-up of 40 us every
+     100 bytes gives late bytes, the underrun bit in the polls after them, one bad run, and the hold-up as the
+     longest work; an unpolled write and a write after a poll that said full are each counted; the wait behind the
+     service core inside the longest byte is reported with its errand. The MAME SE (`macse_ps`, System 7.1 from the
+     card's image, Aurora68 IO Test in Startup Items, an 800K HFS floppy named Floppy in MAME's drive,
+     `mame/floppy.lua` with a time divisor of 128): the Finder at 217 s; the floppy read as in item 93's runs, its
+     bytes partly lost to QEMU's scheduling (54 of the driver's reads failed, -72, the last error), so the disk did
+     not mount and the IO Test never wrote: MAME's tap counted 0 bytes written. The write path is therefore shown on
+     the host only. `make -C mac check` passes (adb_test 86, etalk_test 44,539, the new 15).
+   - *Only the SE can show:* whether the work of a byte stays under 15 us on the GPIO (the testbed's bridged cycle
+     is 30 to 1,100 us, so its figures say nothing about the Pi's), whether the chip ever reports an underrun, and
+     whether a file written to a floppy reads back whole. The owner's test: Initialize a floppy, copy a few hundred
+     KB to it, eject, copy it back, compare, and send the `[PSMAC:IWM]   writing:` lines.
+
+154. **The SE's internal floppy on the other connector: the drive is asked which one (30 November 2026).** The
+   owner put a physical 800K drive on the SE's lower internal floppy connector and a disk in it: the drive's hub
+   turned as the disk went in and the Mac never saw it. The log (`fi.log`) showed only the Sony driver's look for a
+   disk, 20 IWM accesses every five seconds with the motor off, 153 at boot, no failed read and DskErr -1 throughout.
+   A tester's SE: its internal connector (J8, "the main floppy port") dead under Aurora68 while an external Floppy
+   Emu worked.
+   - *Why.* The SE has two internal floppy connectors and VIA1 port A bit 4 (vDriveSel) chooses between them while
+     the IWM enables its internal drive (ENABLE1); the external connector is the IWM's ENABLE2. The IIci ROM knows of
+     one internal drive and never drives the bit, so the board layer drives it (item 93), and drove it at 0, the
+     level at which MAME's `macse` connects its internal drive (`devsel_se_w`: `m_drive_select` 0 and devsel 1 is
+     `m_floppy[0]`; at 1 MAME connects nothing, so it does not model the second connector at all). On the owner's SE
+     0 talks to the empty connector: so there **0 is the upper connector and 1 the lower**, where a single-floppy SE
+     has its drive. The owner then moved the drive's cable to the upper connector, and the same kernel (bit 4 at 0)
+     reached it at once (`fi2.log`: the motor on, 140,179 IWM accesses in five seconds, 53,106 nibbles), which
+     settles the polarity: **vDriveSel 0 = upper internal connector, 1 = lower**. (That run's reads then failed: 36
+     retries and DskErr -67, noNybErr, no disk on the desktop. A separate question, open: the disk (800K or 1.4 MB),
+     the SE's model (an SE FDHD has a SWIM, not an IWM) and the read path's timing are to be looked at.) Which logic-board reference (J8, J9) is which connector was not found in the sources at hand; the
+     tester's "J8, the main floppy port" fits the lower one.
+   - *What the board layer does now* (`se_drive_probe`, before the 68k's first instruction, after the clock chip's
+     probe): for each level of bit 4 it selects the drive's register 7 (CA2-CA0 = 111, SEL = PA5 = 0: /DRVIN, low
+     when a drive is attached; an empty connector leaves the IWM's SENSE input pulled high), register 6 (110, SEL =
+     0: SIDES, high for the double-sided drives every SE has inside, so that a line left floating cannot pass for a
+     drive by reading low) and register 8 (CA2-CA0 = 000, SEL = 1: /CSTIN, low with a disk in place), enables the internal drive (ENABLE1 and motor-on, which enables
+     the drive without starting its motor; LSTRB stays low, so no command reaches it) and reads the IWM's status
+     register five times (bit 7, the sense line; the majority counts). The level whose drive answers is driven from
+     then on whenever the ROM writes port A (`via_data`); with drives on both, the one with a disk, else the lower; with none,
+     0 as before. One line in the log: `[PSMAC:SE] floppy: internal drive on the lower connector (vDriveSel 1), the
+     only drive | level 0: no drive, level 1: a drive with a disk`. `mac.sedrive=0` or `=1` forces a level (`auto`,
+     the default, asks). The ROM's own view of bit 4 is untouched: while it has the bit as an input it still reads 0
+     (item 69), and the probe puts port A back to inputs before the 68k starts. The external drive is not involved
+     (ENABLE2 is never selected by the probe).
+   - *Checked:* the kernel builds; in MAME's SE (drive at level 0) the probe should find the drive at 0 and nothing at
+     1, and the boot goes on as before (see the run below). A drive on the other connector cannot be shown in MAME,
+     which has none there; the owner's SE is the test: the line should say the lower connector, and a disk put in
+     should mount.
+
+155. **The floppy that says nothing, the floppy's late bytes, and a Shut Down taken for a crash (30 November
+   2026).** Three findings from the owner's and a tester's SEs, one kernel (floppy test 4).
+   - *No "This disk is unreadable" dialog.* The owner's plain SE (800K drive, the IIci ROM's .Sony through the
+     real IWM) was given a high-density disk formatted 1.44 MB MFM, which an 800K drive cannot read: the driver
+     tried 36 times and gave DskErr -67 (noAdrMkErr), then nothing: no icon, no dialog, the disk left in; Cmd-Shift-1
+     then ejected it. Reproduced in the MAME SE (`macse_ps`, System 7.1 from the CHD, a 720K PC image made with
+     `mkfs.fat -C ... 720` in MAME's 800K drive, put in at 320 s by `mame/floppy.lua`, its time divisor 64): the same
+     36, later 54, failed reads and -67, and with the testbed's own PiPing in front (Startup Items), no dialog. The
+     same run with the Finder in front (`mac.inputadb=290` types a key, PiPing quits) shows "This disk is unreadable:
+     Do you want to initialize it?" with Eject, One-Sided and Two-Sided once the driver gives up. So nothing is
+     lost in the driver or the board layer: the disk-inserted event, its failed mount in the high word of the
+     message, goes to the program in front, and answering it with DIBadMount (Pack2) is that program's job; one that
+     ignores it leaves the disk with no word on the screen, on a real SE too. Aurora68's own programs ignored it.
+     Every C program now hands its disk events to `disk_event()` (`mac/c/toolbox.h`, `DIBadMount` in
+     `mac/c/traps.txt`): Aurora68 Log, Play, Display, Status, Slots, Video, Apple II and PC. With one of them in front
+     the dialog now comes as it does from the Finder (built and checked statically; the testbed's disk has the old
+     programs, so the run above is the Finder's dialog). The dialog's Two-Sided initializes the disk as 800K, which
+     is how the owner's HD disks become disks their SE can use.
+   - *The floppy's late bytes.* A tester's SE with floppy write test 2 wrote to a Floppy Emu on the external port:
+     `writes since the start: 14340 bytes in 19 runs (7 with a late byte or an underrun), 3430 polls found an
+     underrun, 20 unpolled, 0 after a poll that said full | the work of a byte: 14.8-20 us 21, 20-32 1, over 32 11;
+     the longest 75.0 us ..., its longest wait for the service core 0.2 us`. The eleven bytes over 32 us were all in
+     the first report with writes, the first sectors after start-up, and the wait behind the service core was
+     nothing: the time went on core 0 itself. What core 0 does the first time the 68k reaches a block is translate
+     it, tens of microseconds on the Pi; the write loop has a dozen blocks (every `tst.b (a3); bpl` poll starts one),
+     so the first sectors pay for all of them inside the sector, where a byte is due every 16 us. ROM blocks are
+     never re-checked by CRC after a cache flush (M68K_VerifyUnit's quick path), so once translated they stay.
+     Now the kernel translates the IIci ROM's track writer ($4086E810-$4086E8F8, Initialize), the delay between
+     sectors ($4086FDDC) and the sector writer ($408701B8-$408703EE) at every instruction before the 68k starts
+     (`psmac_se_iwm_prewarm`, after checking the ROM's bytes there; 335 blocks, `mac.iwmprewarm=off` leaves it).
+     The MAME SE starts as before with it (the Finder at 230 s) and no bad-PC report.
+   - *What the counters say now.* The "underrun" polls were mostly the end of each write: the driver polls until the
+     chip has run dry to know its last byte has gone, so that is now counted apart ("at a run's end, as a write
+     ends"), and only a dry chip followed by more bytes of the same run is an underrun. The "unpolled" writes were
+     one per run: the sync byte the driver writes before its first poll; counted apart too. A late byte is put down to
+     a JIT translation or a re-check of translated code when core 0 made one inside it (`JIT_CACHE_MISS`, a counter
+     in the re-check), else to neither: the next log says whether anything is left once the code is translated
+     ahead. `tools/iwm_write_test.c` has the two new cases (19 checks).
+   - *A Shut Down taken for a crash.* The tester's logs all said "saved after a crash record", the record being
+     `System error 42 () called at PC 0001fe18 in "Finder"`, `moveq #42,d0; clr.l $0A8C; _SysError`: dsShutDownAlert,
+     "You may now switch off your Macintosh" on a Mac without soft power, the end of an ordinary Shut Down. The crash
+     recorder (`psmac_crash.c`) now takes system error 42 as an event: `[MAC] Shut Down: the Mac may now be switched
+     off`, the disk images' writes flushed, and the log saved to the card under "saved at the Mac's Shut Down".
+
+156. **Initialize fails with an underrun: the floppy's writes no longer wait for the wire (30 November 2026).**
+   With floppy test 4 a tester's SE showed the unreadable-disk dialog, and Initialize (Two-Sided) ended in
+   "Initialization failed!", DskErr -74 (wrUnderrun: the IWM ran out of bytes while writing a track). The log:
+   `writing: 62646 bytes in 6 runs ... the work of a byte: under 8 us 48683, 8-12 4858, 12-14.8 3623, 14.8-20 5469,
+   20-32 7, over 32 0; the longest 21.4 us`, and since the start 13993 late bytes, none with a JIT translation or a
+   re-check in it: item 155's translation ahead of time had done its part, and what was left was the work itself.
+   - *Where a byte's time goes.* Every access of the 68k's to the SE's chips is a data abort on core 0 (about
+     1.6 us there, in and out) and a round trip to the wire through the service core (about 1.9 us more), so about
+     3.5 us an access. The IIci ROM's track writer (`$4086E810-$4086E8F8`, the loop Initialize uses) does, per byte,
+     a poll of the IWM's handshake register (`tst.b (a4)`) and the data write (`move.b d4,(a3)`), and every other
+     byte two reads of the SCC's control registers (`tst.b (a5)`, `move.b (a6),-(sp)`: RR0 of channels A and B, no
+     side effects). A byte without the SCC is two accesses, about 7 us (the "under 8" bytes); a byte with it four,
+     14 us and more: the 14.8-20 us bytes are those, about one in eleven of all, and with the 68k's own code between
+     them each such byte came close to its 16 us; a few of them in a row and the chip ran dry.
+   - *What changed.* (1) While the IWM is in write mode (Q6, Q7 and the motor), a byte for its data register goes to
+     the service core and core 0 goes back to the 68k at once (`psmac_wire_write_nowait`, `PSMAC_FLAG_NOWAIT` in
+     `psmac_bus.c`): the service core frees the slot when the cycle has gone out, and core 0's next request waits for
+     the slot, so the order on the bus is kept and only the waiting is gone. (2) While the IWM writes, a read of an
+     SCC control register is answered from the last value read, at most a millisecond old, and a fresh read goes out
+     without being waited for at most every 200 us (`psmac_wire_read_nowait`: the service core puts the byte where
+     core 0 asked); after a write to the SCC the next control read is from the wire and not kept (a register pointer
+     may have been set). A byte with the SCC is then a poll (3.5 us), the data (1.6) and two reads (1.6 each), about
+     8.3 us; a byte without it about 5. `mac.iwmnowait=off` waits for every access as before. Core 0 driving the GPIO
+     itself and a JIT fast path for the loop were the next steps on the list and were not needed for the target.
+   - *What the log says now.* Below the "writing" line, the work of a written byte by kind, averaged over the bytes
+     written and over the late ones: `a written byte (N): per byte IWM polls x (t us), IWM data x (t us), SCC x
+     (t us), VIA x, other x; outside them t us of t (the 68k's code, the fault's way in and out) | SCC reads from
+     the last value: yes`, so the next log says where any late byte's time went.
+   - *In the testbed.* The write path itself cannot be reached there (items 93 and 153: QEMU's scheduling loses
+     GCR bytes, no floppy mounts, and Initialize needs a click on Two-Sided that MAME's own ADB keyboard and mouse did
+     not deliver: `mame/floppy.lua` with a Return pressed when the dialog stood left it standing, Eject being the
+     default). What it showed: the MAME SE starts with the new kernel as before (System 7.1, the Finder, the
+     unreadable-disk dialog for the 720K PC disk, an 800K HFS disk read with the same -65/-69/-72 losses as before);
+     one "bridge stall" line in a 1,000 s run, as in the old kernel's runs. And a self-test built for one run only
+     (not kept) put the real slot code under load from core 0 before the 68k started: 3000 rounds of a nowait write
+     of the SCC's WR0, a nowait read of RR0 and a waited read of RR0 behind them, 0 mismatches between the two reads
+     (so the nowait byte had landed, in order, before the next request went out), core 0 back from a nowait write in
+     5.3 us against a round trip of about 200 us under QEMU. `tools/iwm_write_test.c` still passes (19). Whether a
+     byte's work now stays well under 16 us on the GPIO only the SE can say: the next log's "a written byte" lines.
+
+157. **Port A in every Sony loop, answered here; the read side measured (30 November 2026).** Floppy test 5 on the
+   owner's SE: Initialize (Two-Sided) failed again, but the posting worked: `a written byte (166536): per byte IWM
+   polls 4.4 (8.8 us), IWM data 0.9 (0.3 us), SCC 0.0 (0.0 us), VIA 0.9 (4.3 us), other 0.0; outside them 2.6 us of
+   16.3`, and for the 9409 late bytes `IWM polls 1.0 (4.7 us), IWM data 0.9 (0.3 us), VIA 0.9 (9.1 us); outside them
+   1.5 us of 15.8`; underruns in the middle of a run 4310 (14344 with test 4), the last DskErr -69 (badCksmErr, an
+   address field read back wrong). Item 156 had read the track writer's per-byte reads as two SCC control reads; the
+   log said there were none, and one VIA access a byte instead. The owner also wants ordinary reading and writing
+   right, so every Sony loop of the IIci ROM was read for what it touches between two bytes.
+   - *What the loops touch.* (a) The track writer ($4086E86C-$4086E8DC): for every byte `tst.b (a4); bpl` (the IWM's
+     handshake), `move.b d4,(a3)` (its data), then `tst.b (a5); bmi.s +2; move.b (a6),-(sp)`, with a5 = VIA ($1D4) +
+     $1E00 and a6 = SCCRd ($1D8) + 6 (set up at $4086E146): VIA1 register 15, port A without handshake, whose bit 7 is
+     vSCCWrReq, the SCC's W/REQ (0 = a received character waits; the same pin on the SE's VIA), and the SCC's
+     channel A data, read only when a character waits, so that none is lost while interrupts are masked. (b) The
+     read loop ($4086FFCE-): `move.b (a2),(a2); move.b (a3),d1; dbmi d6` before every data-register read, a2 = VIA +
+     $1E00 (set at $4086FFA2): a read and a write-back of port A as a pacing delay. (c) The delay routine $4086FDDC:
+     `movea.l $1D4,a2; adda.w #$1E00,a2; moveq #16,d0; move.b (a2),(a2); dbf d0`, 17 reads and write-backs of port A,
+     about 45-55 us on a IIci's E clock (the SE ROM's own is a `dbra` of 16, about 23 us); it is called by the sector
+     reader at $40870116 between the address field and the search for the data mark, by the sector writer at
+     $40870262 between the address field and the data field, and between sectors at $4087034C and $40870360.
+     (d) The sector reader (set up at $4086FF84) and writer ($408701BE): a5 = SCCRd + 2, a6 = SCCWr + 2, and every
+     few bytes `move.b #3,(a6)` then `tst.b (a5)`: register pointer 3 of channel A, then RR3 (interrupts pending).
+     Port A sits on the SE's E-clock-synchronised VIA: through the PiStorm a read was 2.3-9 us and a write-back
+     another round trip, so the delay routine came out at 17 x (read + write + two faults), 130-250 us, three to five
+     times a IIci's, eating the gap between the address field and the data mark or field; and the read loop's
+     every poll of the data register carried a port A read and write, up to a nibble's 16 us.
+   - *What changed.* While the floppy is in use (`psmac_se_floppy_busy()`: an IWM access within 5 ms; not with
+     `mac.iwmnowait=off` or `mac.sevia15=wire`, not on the Plus, not with the virtual ADB devices on):
+     a read of VIA1 register 15 is answered from the last raw value the wire gave for it, through the same fix-ups as
+     a real read (`via_read_fix`; register 15 has no ADB or clock-chip step); with none under 2 ms old, or after a
+     write of register 1, 15 or 3 went to the wire, it goes to the wire and waits. The value is fetched again without
+     being waited for (`psmac_wire_read_nowait`) at most once a millisecond, where a byte's time is to spare: after a
+     handshake poll that found the IWM's buffer full while writing, after a data-register read with no nibble yet
+     while reading (a fallback in the read itself after 1.5 ms). A write of register 15 whose pins would be the ones
+     already driven (the bits that reach the wire, after the board layer's own: the drive select, the speaker's
+     volume) is not sent; a changed one (PA5, the head select) goes out as before and drops the read copy. Register 1
+     (with handshake: it clears CA1 and CA2) and every other register stay on the wire. Each local port A access lasts
+     one E period at least (1.2766 us from its start, a wait on the counter when the fault was quicker), so the
+     delay routine comes out near the IIci's length instead of four times it or far too short. The SCC's pointer-3
+     write and RR3 read are taken as one: the write of 3 to a control register is held, the read that follows is
+     answered from the last RR3 (under 5 ms old), and the pair goes to the wire again without being waited for at
+     most once a millisecond; a held 3 goes out before any other write to that register, and with no recent RR3 the
+     pair goes out and is waited for. Item 156's RR0 cache while writing now refreshes once a millisecond too.
+   - *What is left per byte.* Writing (the track writer): the handshake poll (about 4.7 us with the fault's way in
+     and out when the byte is due), the posted data write (0.3), the local port A read (1.3, its E period) and the
+     68k's own code (1.5-2.6): about 8 us, against 15.8 for test 5's late bytes. Reading: a poll of the data register
+     (about 3.5 us) and the port A read and write-back (1.3 each), about 6-7 us a turn of the loop, under a nibble's
+     16 us. The delay routine: 34 local accesses at 1.3 us plus the loop, about 50-60 us. The service core between two
+     requests while the floppy is in use: the interrupt poll is skipped while writing, the screen's rows and their
+     check wait (`psmac_se_floppy_busy`), the sound's lines touch the wire only when a sound plays or the ROM changed
+     them; test 5's log says `stalls over 10 us in front of an IWM access: 0 of 666488`. Core 3 (the mailbox, the
+     network, the remote control's server) never takes the wire or its slot.
+   - *The log.* The per-byte breakdown has a sixth kind, `answered here`. New lines: `reads since the start: N
+     nibbles, the gaps between data-register reads in a sector: under 8 us, 8-12, 12-14.8, 14.8-20, over 20 (N over
+     14.8 us: a nibble may have gone by) | DskErr values seen (changes of the word, looked at once a millisecond)`;
+     `a nibble read (N): per byte IWM polls ..., VIA ..., answered here ...`; and `answered here while the floppy is
+     in use: VIA port A reads N, its writes not sent N, SCC RR3 after a pointer 3 N, SCC control reads while writing
+     N | the ROM's delay routine ($4086FDDC, ...): N times, the first x us, min-max, average (a IIci's about 45-55
+     us)`, the delay measured from the first to the last of 34 port A accesses in a row with no other I/O between.
+   - *"Host is down" after the failed format.* The owner's MacBook could not reach the remote control right after
+     test 5's format. The log at Shut Down: `in 137, out 6 ... ARP requests 2, for the Mac's address 2: answered by
+     the kernel 2 ... SYNs 0`. Every ARP request that reached the Pi was answered and no TCP connection attempt
+     reached it, so the MacBook's frames did not arrive over the WiFi then; nothing of tests 5 and 6 runs outside
+     core 0 and the service core.
+158. **The floppy's port A copy is not fetched inside a sector (30 November 2026).** The owner's SE with item 157's
+   kernel (floppy test 6), Initialize Two-Sided on a high-density disk: of the track's 10,513 bytes 10,482 took
+   under 8 us of work (item 156's kernel: 9 % over 14.8 us), 22 took 8-12, 6 took 12-14.8 and two took more,
+   18.2 us at most; the IWM's underrun flag then showed in 9,830 polls (the rest of the track: the chip stops
+   writing at the first byte that comes late) and the driver ended with -74. The two late bytes' own figures: a
+   poll of 4.8 us, the data byte's posted write 4.8 us, a VIA access of the wire in one of them: the two that met
+   item 157's once-a-millisecond fetch of port A, a slow cycle of an E-clock chip queued in front of the next
+   poll. So inside a sector or a track (a byte written or a nibble read in the last 100 us,
+   `psmac_se_iwm_stream`) the copies (port A, RR3 after a pointer 3, RR0) are used whatever their age and
+   nothing is fetched; between sectors they are fetched as before. The price: a character arriving on the SE's
+   serial port while a sector is written (12 ms) or a track formatted (0.2 s) is seen only afterwards, and the
+   SCC's own three-byte buffer holds what came meanwhile. Built and the host test run (19 checks); not run in the
+   MAME SE. Floppy test 7.
+159. **A write of port A no longer sends the next read to the wire (30 November 2026).** The owner's SE with item
+   158's kernel (floppy test 7): 73,591 bytes in six runs of a format, 73,462 under 8 us of work, four runs clean,
+   two ended by an underrun (-74). The three late bytes' own figures: a VIA access of the wire in each (6.0 us),
+   a poll of 5.5 us, 5.5 us outside the accesses (the loop's first turns), 19.1 us in all: a run's first bytes,
+   whose port A read went to the wire because the driver had just written port A (the head select, PA5, before
+   each side's track), which item 157 took for "the copy is out of date". Now a pin the ROM drives is read from
+   its latch (PA5 when DDRA has it as an output) and only a write of DDRA puts the copy out of date, so the
+   track's first reads of port A are answered here like the rest. Built, the host test run (19 checks); not run
+   in the MAME SE. Floppy test 8.
+160. **Inside a sector the service core serves the floppy and nothing else (30 November 2026).** The owner's SE
+   with item 159's kernel (floppy test 8): 147,182 bytes in 13 runs of a format, 146,953 under 8 us, no VIA
+   access of the wire in any byte, 11 runs clean and two ended by an underrun. The two late bytes: one poll of
+   the IWM of 8.4 us (2 as a rule) and the byte's posted write 3.5 us behind it (0.3 as a rule), 14.9 us in all:
+   the service core not taking a request for some microseconds, twice running. Between requests a turn of its
+   loop passes on up to 16 characters of the log (`con_drain`: the HDMI console and the log's ring once
+   Bluetooth has the PL011), looks at the heartbeat, the 68k's PC, the crash record, the screen's rows and the
+   speaker; a line logged by another core during a track (the WiFi's roam attempts, Bluetooth's interval
+   requests) is several such turns in a row. Which errand it was is inferred, not measured. Now, while a byte was
+   written or a nibble read in the last 100 us (`psmac_se_iwm_stream`), a turn serves a waiting request and does
+   nothing else; everything waits for the gap between sectors (a sector lasts 12 ms, a format's track 0.2 s).
+   The log counts those turns. Built, the host test run; not run in the MAME SE. Floppy test 9.
+161. **A late byte's own timeline (30 November 2026).** The owner's SE with item 160's kernel (floppy test 9):
+   168,208 bytes in 15 runs, 13 clean, the service core's part gone (its longest wait 0.1 us, 27.7 million turns
+   for the floppy alone). The two late bytes (15.3 us on average): one poll of 6.0 us, and 6.4 us outside the
+   accesses where a byte has 3.0: time lost on core 0, between or around its accesses, and the totals cannot say
+   where. Core 0 takes no ARM interrupt (only the timer's event stream), nothing was translated or re-checked.
+   Not explained. So core 0 now keeps its last 32 accesses while the floppy is in use (start, end, kind), and the
+   first three late bytes keep theirs: the report prints each access as start>end in microseconds before the
+   late byte's write. Floppy test 10.
+162. **The late bytes' timelines: slow bus cycles in stretches; the HDMI picture waits for the floppy (30 November
+   2026).** The owner's SE with item 161's kernel (floppy test 10): 231,286 bytes in 21 runs, 18 clean, three late
+   bytes of 15.0 us, and their timelines. Two are alike: for the 110 us before the late byte every poll of the
+   IWM took 4 to 5.7 us (2.1 on average over all writes), one 8.7, and the last one 11.8 and 11.9 us, start to
+   end on core 0, with the service core's wait at 0.0 us: the bus cycle itself, or the two cores' way to each
+   other, was slow for a stretch, and once very slow. The third is a run's first byte (the data write before it
+   2.8 us, its poll 5.1). What makes a cycle slow is not known. What is known to load the Pi's memory in stretches
+   of that length: the HDMI picture, 2560 by 1440 in millions on the owner's SE, converted on core 3 in 29 bands
+   of half a millisecond, 14 to 19 ms a frame (the tester's 640 by 480 screen: 1.2 ms in 3 bands). A guess, to be
+   tried: `psmac_display_poll` now converts no band while the floppy is in use (an IWM access in the last 5 ms),
+   never while the IWM writes, and while it reads only for 25 ms once a second; the report counts the waits.
+   Floppy test 11. The owner can also try `mac.console=hdmi` (no second screen) with any kernel.
+163. **A format runs through; the first sector writes meet the translator (30 November 2026).** The owner's SE with
+   item 162's kernel (floppy test 11): 1,443,081 bytes in 172 runs, the 160 tracks of an 800K disk and 12 sector
+   writes; no byte late inside a track (the HDMI picture waited 145 times), the two "late" bytes of the tracks
+   their first, where the figure counts from the start of a waited write and the chip saw them 9 us apart. Then
+   "Initialization failed" all the same: 13 late bytes with a translation in them, 20 to 62 us, in the sector
+   writes, whose timeline shows 183 us between the last read of the address field and the first access of the
+   write and 27 us before the second byte; the driver's last error -71, no data mark, when it read back. Item
+   155 translated the sector writer ahead ($408701B8-$408703EE) and the delay routine, not the code that reads
+   the address field and calls the writer ($4086FDF2-$4086FF7E), which a session that has only read and
+   formatted has never run on its write side. The range is now one, $4086FDDC-$408703EE. Whether that is all of
+   it is not known (the System may run code of its own between the two), so `M68K_GetTranslationUnit` now tells
+   the board layer of every block translated while the floppy is in use, and the report lists the first forty
+   addresses. Built, host test run; not run in the MAME SE. Floppy test 12.
+164. **Without the HDMI screen the writes have room to spare; the read loop polls faster (30 November 2026).** The
+   owner's SE, item 162's kernel with `mac.console=hdmi` (no second screen, no frame converted): 435,858 bytes in
+   41 runs, none late, no underrun, the longest byte's work 5.8 us of 16 (15.0 with the 2560 by 1440 screen
+   and its conversion held back only while the floppy is in use). So the slow stretches of item 162 are the
+   HDMI conversion's. That format ended early all the same, on the read side: the driver's errors -67 nine times
+   (no address mark), -69 four times (address checksum), -82 four times (sector 0 not found after a track was
+   written), 81 retries. Not explained: the written tracks themselves had no late byte. Two candidates. The
+   disks are high-density ones in an 800K drive, whose write current is too weak for that coating: a real SE can
+   fail to verify such a format too. And the read loop: each of its turns is a read and a write-back of port A
+   and a read of the IWM, and item 157 made each port A access last an E period (1.28 us), which the delay
+   routine needs and the read loop does not: 2.6 us of every turn for nothing. Now only the third and later
+   register-15 accesses in a row are held to the E period (the delay routine's 34), so a turn of the read loop is
+   about 3 us shorter. Floppy test 13.
+165. **A format's writes are clean; its reads are not yet (30 November 2026).** The owner's SE with item 163's kernel
+   (floppy test 12, the 2560 by 1440 screen on): 1,562,155 bytes in 172 runs (the 160 tracks and twelve written
+   again), none late, no underrun, nothing translated in a byte, the longest byte's work 14.5 us. The format
+   still failed, in the reads between: -67 five times, -69 seven, -72 twice, -71 once, 130 retries. The gaps
+   between reads of the data register inside a sector: 361 of 14.8 to 20 us in 248,645 nibbles, against 50 in
+   179,946 with `mac.console=hdmi` (item 164): the 25 ms a second that item 162 left the HDMI conversion while
+   the floppy reads. That allowance is gone: no frame while the floppy is in use. (The first forty "blocks
+   translated while the floppy was in use" of item 163 were the ROM's start-up tests, which touch the IWM: the
+   list now counts only blocks translated inside a sector or a track.) Neither the SCC's RR3 pair nor the delay
+   routine was seen once in this run or the one before, so the reads of a format's verify go through code that
+   uses neither: which, is not yet known. Floppy test 14 (with item 164's faster read loop).
+166. **The driver the SE runs is a different one: all of it translated ahead (30 November 2026).** Floppy test 14
+   on the owner's SE: the 160 tracks of a format written with no late byte (1,434,477 bytes), and the format
+   itself ended without error (its per-track check sets DskErr to -83 for a moment and clears it: seen 80 times,
+   once a cylinder, not a failure). What failed came after: the first sector read, -71 (no data mark within 48
+   nibbles of the address field), and then the first sector write, -74, with ten bytes of 20 to 62 us in its 717,
+   each with a JIT translation in it, and 181 us without one bus access between the address field and the first
+   byte. Both are a routine's first use. The translation ahead of items 155 and 163 covered the wrong code: the
+   IIci ROM holds more than one floppy driver, and the routines analysed there ($4086FDDC-$408703EE: the delay
+   routine with its seventeen port A accesses, the SCC RR3 polls) belong to one the SE never runs, which is why
+   their counters stayed at 0 in every log. The SE's IWM routines are these: the address field's reader at
+   $4086E18C (errors -66, -67, -69, -70), the sector reader at $4086E27C (-71, -72), the sector writer at
+   $4086E4E0 (-74 from the handshake register's underrun bit after the last byte), the track writer at
+   $4086E81E; their loops poll the IWM, read VIA port A (PA7, the SCC's request line) and read the SCC's data
+   when it asks. The translation ahead now takes every instruction of that driver, $4086C3F8-$4086EE26 without
+   its tables (eighteen ranges, 2,697 blocks, about 2.2 MB of the 64 MB cache, found by following the branches
+   from the driver's entry points and the addresses the logs named), and no longer the unused one. The report
+   names the latest blocks translated inside a sector as well as the first. Floppy test 15.
+167. **The first complete format; the reads decoded field by field (30 November 2026).** Floppy test 15 on the
+   owner's SE, two high-density disks (the only kind at hand). The first stopped at the fourth cylinder: the
+   format's own check of a track just written could not read its address fields (-67 twice, -69 three times,
+   then -82), though its 94,113 bytes were written with none late and no block of the driver was translated
+   late. The second formatted, verified and mounted: 160 tracks and 1,639 sector writes, 2,697,300 bytes, none
+   late, the longest byte's work 7.2 us; 4,096,667 nibbles read; 144 sector reads or writes failed and were
+   retried (-72 three times among the values seen), the Finder said "Re-verifying" and went on. So what is left
+   is in the reads, about one sector in forty, and the log cannot say which of two things it is: a nibble the
+   Mac did not fetch in time (ours) or a nibble that came back wrong (a high-density disk in an 800K drive is
+   known to be marginal). The gaps between polls that the report counts do not tell either: most of the 2,601
+   over 20 us are the pause between one sector's end and the next one's address field, which loses nothing.
+   So the kernel now follows what the reads return (`iwm_fd_nibble`): the marks D5 AA 96 and D5 AA AD, an
+   address field's five nibbles, checksum and end marks, a data field's 704 nibbles and end marks, each
+   nibble's time after the one before. The report says how many fields were whole, how many had their end
+   marks out of place or early (nibbles lost), how many had a value that is no 6-and-2 code or a bad checksum
+   with every nibble in time (the disk), prints the latest bad address fields nibble by nibble, and keeps core
+   0's accesses before the first and the latest nibbles that came over 26 us after the one before, with the
+   68k block's address. Floppy test 16.
+   Its first log, from a disk whose format stopped after 23 tracks (-67 three times, then -82): 90 address
+   fields seen and 90 good (no end mark out of place, no value that is no code, no bad checksum, no nibble over
+   26 us after the one before); of 22,486 nibbles inside fields one came over 26 us after the one before, the
+   rest within 12 to 22; 250,296 bytes written, none late. So where the track answers, the Mac reads it whole,
+   and the failure is a stretch of a track just written where no address mark comes back in 1,500 nibbles:
+   that points at the disk (old high-density disks), not at the timing. Not yet shown: whether the retried
+   reads on the one disk that formats (about one sector in forty in its verify) are the disk too; an Erase
+   Disk of that disk with this kernel reads all 1,600 sectors and will say.
+   That Erase Disk (the same kernel, the disk that formats): 2,606,055 bytes written in 1,794 runs, none
+   late; 6,530 address fields, all good; 3,589 data fields, 3,480 whole with every nibble a code. The other 109
+   (the driver counted 108 retries, -72) are the same thing each time: a burst of values that are no code
+   (1,278 in all, about twelve a field) and the end marks four to seven nibbles early (after 697 to 700
+   instead of 704), with no nibble over 26 us after the one before in them. A read that this kernel served
+   late would lose one nibble and show as one gap of about 32 us with every value still a code; a field that
+   comes back shorter, with values that are no code and every nibble in time, is the signal off the disk: the
+   IWM frames a nibble from its first 1 bit, so a weak stretch of the track gives stretched and wrong
+   nibbles. The fifteen nibbles over 26 us all sit at nibble 702 of such a field, in the driver's error path
+   ($4086D418, $4086D444), after it has given the field up. So the reads are whole wherever the disk is, the
+   retries are the disk's own bad places (which the Finder verifies again and sets aside), and of four old
+   high-density disks one formats. The work of items 153 to 167 goes into main with this. Left over, not
+   needed for the floppy to work: the report still prints the counters of the driver the SE never runs (the
+   delay routine, the SCC's RR3 pair) and a gap count between polls that this item shows to be mostly the
+   pause between sectors.

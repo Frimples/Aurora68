@@ -2021,6 +2021,7 @@ int main(void)
 		             state == S_PLAYING || radio.st != RS_OFF || disc.st == D_WAIT ? 6 : 30;
 		if (WaitNextEvent(everyEvent, &ev, sleep, 0)) {
 			switch (ev.what) {
+			case diskEvt: disk_event(&ev); break;
 			case mouseDown: mouse_down(&ev); break;
 			case keyDown: case autoKey: key_down(&ev); break;
 			case updateEvt:

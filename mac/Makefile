@@ -252,6 +252,7 @@ check: ../tools/mac/an_offsets.c ../tools/mac/check_offsets.py ../emu68/src/alic
 	sh ../tools/bt_test.sh $(abspath $(B))
 	sh ../tools/splash_test.sh $(abspath $(B))
 	sh ../tools/adb_test.sh $(abspath $(B))
+	sh ../tools/iwm_write_test.sh $(abspath $(B))
 	sh ../tools/aux/etalk_test.sh $(abspath $(B))
 
 disasm: $(B)/pidisk.o

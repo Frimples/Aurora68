@@ -606,15 +606,19 @@ static struct slot slot __attribute__((aligned(64)));
 enum { SLOT_FREE = 0, SLOT_REQ = 1, SLOT_DONE = 2 };
 static volatile uint8_t slot_lock;
 
+static volatile uint8_t *slot_dest;              /* a PSMAC_FLAG_NOWAIT read: where the service core puts the byte */
 static void xfer(uint8_t op, uint8_t size, uint8_t flags, uint32_t addr, uint32_t data, struct psmac_reply *r)
 {
-    if (!service_running) { bridge_xfer(op, size, flags, addr, data, r); return; }
+    if (!service_running) { bridge_xfer(op, size, flags & (uint8_t)~PSMAC_FLAG_NOWAIT, addr, data, r); return; }
     while (__atomic_test_and_set(&slot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
     slot.op = op; slot.size = size; slot.flags = flags; slot.addr = addr; slot.data = data;
     slot.posted_at = cnt_now();                  /* for mac.buswait and the IWM's stalls (serve_request) */
     if (buswait_on) slot.wire_at = wire_cycles;
     __atomic_store_n(&slot.state, SLOT_REQ, __ATOMIC_RELEASE);
     __asm__ volatile("sev");
+    /* the floppy's writes (docs/08 item 156): core 0 goes back to the 68k at once, the service core frees the slot when
+       the cycle is done, and the next request waits for the lock: order is kept, only the waiting is gone */
+    if (flags & PSMAC_FLAG_NOWAIT) return;
     { uint64_t t0 = cnt_now(), warn = t0 + cnt_frq() * 3; int warned = 0;
       while (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != SLOT_DONE) {
           __asm__ volatile("yield");
@@ -729,11 +733,25 @@ static uint8_t errand_at(uint64_t t)              /* the errand running at t */
     return n ? errand_ring[(errand_n - n) & 15].e : PSMAC_ERR_LOOP;
 }
 static struct { uint32_t served, stalls[PSMAC_ERR_N], sector[PSMAC_ERR_N], longest_ns; uint8_t longest_e; } iwm_st, iwm_st_last;
-int psmac_se_iwm_stream(uint64_t t), psmac_se_floppy_busy(void);   /* psmac_board_se.c */
+int psmac_se_iwm_stream(uint64_t t), psmac_se_floppy_busy(void), psmac_se_iwm_writing(void);   /* psmac_board_se.c */
+static uint32_t floppy_turns;                 /* turns of the service loop that only served the floppy (item 160) */
+uint32_t psmac_bus_floppy_turns(void) { return floppy_turns; }
+// every IWM request's wait for the service core and the errand then, for core 0's write figures (psmac_board_se.c)
+volatile uint32_t psmac_iwm_req_wait_ns;
+volatile uint8_t psmac_iwm_req_errand;
+const char *psmac_errand_name(int e)
+{
+    return e >= 0 && e < PSMAC_ERR_N ? errand_name[e] : "?";
+}
 static void iwm_stall_note(void)
 {
     uint64_t now = cnt_now(), w = now - slot.posted_at;
     iwm_st.served++;
+    {
+        uint64_t ns = w * 1000000000ull / cnt_frq();
+        psmac_iwm_req_wait_ns = ns > 0xffffffffull ? 0xffffffffu : (uint32_t)ns;
+        psmac_iwm_req_errand = errand_at(slot.posted_at);
+    }
     if (w * 100000u < cnt_frq()) return;          /* under 10 us */
     uint32_t ns = (uint32_t)(w * 1000000000ull / cnt_frq() > 0xffffffffull ? 0xffffffffu : w * 1000000000ull / cnt_frq());
     uint8_t e = errand_at(slot.posted_at);
@@ -765,8 +783,15 @@ static void serve_request(void)
     /* the SE's speaker drives four bits of its VIA: every write of the Mac's to the VIA gets them as it goes out (psmac_board_se.c) */
     if (psmac_board_se && (slot.op == PSMAC_OP_WRITE || slot.op == PSMAC_OP_RESET_ACK)) slot.data = psmac_se_wire_write(slot.op == PSMAC_OP_RESET_ACK, slot.addr, slot.data);
     if (slot.op == PSMAC_OP_READ && dev_class(slot.addr) == 2) scsi_reads++;
-    bridge_xfer(slot.op, slot.size, slot.flags, slot.addr, slot.data, &slot.rep);
+    bridge_xfer(slot.op, slot.size, slot.flags & (uint8_t)~PSMAC_FLAG_NOWAIT, slot.addr, slot.data, &slot.rep);
     if (scsi_trace_left && dev_class(slot.addr) == 2) scsi_trace(slot.op, slot.addr, slot.data, slot.rep.data);
+    if (slot.flags & PSMAC_FLAG_NOWAIT) {        /* nobody waits for it: the byte where core 0 asked, the slot freed here */
+        if (slot.op == PSMAC_OP_READ && slot_dest) *slot_dest = (uint8_t)slot.rep.data;
+        slot_dest = NULL;
+        __atomic_store_n(&slot.state, SLOT_FREE, __ATOMIC_RELEASE);
+        __atomic_clear(&slot_lock, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&slot.state, SLOT_DONE, __ATOMIC_RELEASE);
 }
 /* For the board layer's errands of many cycles (the SE's speaker buffer and screen rows,
@@ -872,10 +897,25 @@ void psmac_service_core(void)
             turn_t0 = tn; turn_served = 0;
         }
         psmac_errand(PSMAC_ERR_LOOP);
+        /* Inside a sector or a track of the floppy (a byte written or a nibble read in the last 100 us) this core
+           serves the Mac's bus cycles and nothing else: the log's characters, the screen, the speaker and every
+           other errand of a turn wait for the gap between sectors. On the owner's SE the last two late bytes of a
+           format (13 tracks, 147,182 bytes) each had one poll of the IWM held up 6 us and the byte's write 3 us
+           behind it: two turns of this loop with something of its own to do (docs/08 item 160). */
+        if (psmac_board_se && psmac_se_iwm_stream(cnt_now())) {
+            if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) == SLOT_REQ) {
+                serve_request();
+                turn_served = 1;
+            }
+            floppy_turns++;
+            continue;
+        }
         con_drain();                              /* the serial log (con_putc), first: the bus's turns below may continue */
         /* the heartbeat waits while the floppy is in use (an IWM access within 5 ms), by one period at most:
            its reports hold the wire for tens of microseconds without the Mac's requests (docs/08 item 146) */
-        if (cnt_now() > next_hb && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
+        /* and never while the IWM is writing (a data write within 2 ms): a byte missed there is a sector written
+           wrong, which the driver does not see; a write lasts a sector, or a track when formatting (docs/08 item 153) */
+        if (cnt_now() > next_hb && !psmac_se_iwm_writing() && !(psmac_se_floppy_busy() && cnt_now() < next_hb + hb_period)) {
             psmac_errand(PSMAC_ERR_HEARTBEAT);
             svc_phase = 3;
             kprintf("[PSMAC] heartbeat: %u bus xfers (+%u, %u berr), last %08x, ipl %d%s | via %u scc %u scsi %u asc %u swim %u rbv %u fb %u other %u | PC %08x SR %04x\n", xfer_count, xfer_count - hb_last, bus_errors, last_addr, last_ipl, transport_none ? " (solo)" : transport_dead ? " TRANSPORT DEAD" : "",
@@ -1083,7 +1123,9 @@ void psmac_service_core(void)
             if (psmac_board_se) psmac_se_sound();
             continue;
         }
-        if (!transport_dead && !transport_none && cnt_now() > next_poll) {
+        /* no interrupt poll while the IWM is writing: every request of the Mac's brings the level back anyway,
+           and the driver writes with its mask at 7 (docs/08 item 153) */
+        if (!transport_dead && !transport_none && cnt_now() > next_poll && !psmac_se_iwm_writing()) {
             psmac_errand(PSMAC_ERR_POLL);
             bridge_xfer(PSMAC_OP_POLL, 0, 0, 0, 0, NULL);
             next_poll = cnt_now() + period;
@@ -1238,6 +1280,29 @@ void psmac_wire_write(uint32_t addr, int size, uint32_t data, int posted)
     addr = wire_addr(addr);
     if (service_running && on_service_core()) bridge_xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);
     else xfer(PSMAC_OP_WRITE, size, posted ? PSMAC_FLAG_POSTED : 0, addr, data, NULL);
+}
+/* A write core 0 does not wait for, and a read whose byte lands in *dest when it is done (the floppy's write loops,
+   docs/08 item 156). The next request of core 0's waits behind them, so they go out in order. From the service core,
+   or before it runs, they are ordinary. */
+void psmac_wire_write_nowait(uint32_t addr, int size, uint32_t data)
+{
+    if (!service_running || on_service_core()) {
+        psmac_wire_write(addr, size, data, 0);
+        return;
+    }
+    xfer(PSMAC_OP_WRITE, (uint8_t)size, PSMAC_FLAG_NOWAIT, wire_addr(addr), data, NULL);
+}
+void psmac_wire_read_nowait(uint32_t addr, int size, volatile uint8_t *dest)
+{
+    if (!service_running || on_service_core()) {
+        *dest = (uint8_t)psmac_wire_read(addr, size);
+        return;
+    }
+    addr = wire_addr(addr);
+    while (__atomic_test_and_set(&slot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+    __atomic_clear(&slot_lock, __ATOMIC_RELEASE);   /* the slot is free: the request below takes it again */
+    slot_dest = dest;
+    xfer(PSMAC_OP_READ, (uint8_t)size, PSMAC_FLAG_NOWAIT, addr, 0, NULL);
 }
 
 

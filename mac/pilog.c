@@ -1069,6 +1069,7 @@ int main(void)
 			case mouseDown: mouse_down(&ev); break;
 			case keyDown: case autoKey: key_down(&ev); break;
 			case updateEvt: update((void *)ev.message); break;
+			case diskEvt: disk_event(&ev); break;
 			case activateEvt: if ((void *)ev.message == win) activate(ev.modifiers & activeFlag); break;
 			case osEvt:
 				if (((unsigned long)ev.message >> 24) == suspendResumeMessage) {

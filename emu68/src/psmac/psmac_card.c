@@ -836,7 +836,7 @@ void psmac_redact(const char *in, char *out, uint32_t cap)
 int psmac_card_save_log(int after_crash)
 {
     if (sd.state < 0 || sd.ro || psmac_recovery_on()) return -1;   /* in recovery aurora68.log is the last start's, kept */
-    logf_req = after_crash ? 2 : 1;
+    logf_req = after_crash == 4 ? 4 : after_crash ? 2 : 1;   /* 4: the Mac has shut down */
     __atomic_store_n(&logf_state, 1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -866,6 +866,7 @@ static void logf_step(void)
         uint32_t n = psmac_log_copy(raw, PSMB_LOG_SIZE), s = 0;
         if (n == PSMB_LOG_SIZE) { while (s < n && raw[s] != '\n') s++; if (s < n) s++; }   /* the oldest line is cut: from the next */
         const char *hd = why == 2 ? "Aurora68 kernel log, saved after a crash record\n"
+                       : why == 4 ? "Aurora68 kernel log, saved at the Mac's Shut Down\n"
                        : why == 3 ? "Aurora68 kernel log, saved on its own (mac.logsave)\n" : "Aurora68 kernel log, saved from the Mac\n";
         logf_quiet = why == 3 && logf_saves > 0;       /* a timed save says so the first time only */
         uint32_t h = 0; while (hd[h]) { logf_buf[h] = (uint8_t)hd[h]; h++; }
