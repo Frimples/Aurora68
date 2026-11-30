@@ -8238,3 +8238,112 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    needed for the floppy to work: the report still prints the counters of the driver the SE never runs (the
    delay routine, the SCC's RR3 pair) and a gap count between polls that this item shows to be mostly the
    pause between sectors.
+168. **A 400K disk on a Floppy Emu: format and read, no write (30 November 2026).** A tester with release 0.20: on
+   real 800K disks both reading and writing worked; with a 400K image on a Floppy Emu, Initialize and reading
+   worked and copying a file onto it ended in the Finder's "an error of type -3". Their log: 812,500 bytes written
+   in 121 runs, none late; 1,358 address fields and 1,072 data fields read, all whole; the driver's last error
+   -50 (paramErr), seven retries. Not the timing, then. -50 is not a disk's error and the floppy driver never
+   returns -3. Of the five places the IWM driver sets -50, the read/write call's is at $4086CF86: the request's
+   block (dCtlPosition / 512) against 800 blocks, or 1,600 when the drive's record says two-sided (+$12), so the
+   driver was asked for a block it takes to be past the disk's end; the others are Control and Status calls. Which
+   it was is not in the log, so the kernel now keeps the driver's state when DskErr turns to an error from -2 to
+   -63 (and once at the first -65, which shows the records are read right): the drive, the request's offset and
+   block, and both drive records (track, write-protect, disk in place, installed, two-sided, MFM; SonyVars at $134,
+   the records at +$4A and +$8C by the driver's table at $4086D3D0). Branch `floppy-400k`.
+   The owner's SE with a disk erased One-Sided showed the same (the Finder's -3, then -2), and the kernel's list
+   of the driver's requests (the DCE's queue head, followed between sectors) shows what the driver refused: after
+   writes of blocks 4, 2 and 3 and a read and write of block 4, a read of 512 bytes at byte 2,953,835,008
+   ($B00FF200). The driver is right to answer -50. The low word is right too: a One-Sided disk is formatted MFS
+   (391 allocation blocks of 1 KB from block 16: "1K in disk, 390K available"), and $F200 is allocation block 54
+   plus 512; the high word, $B00F, is rubbish. So the file system asked for it, with a long whose upper half
+   was never set. Not the floppy: in the testbed an MFS volume made by hand (the solo board, System 7.1, the
+   image as the card's disk) took a 4 KB file through the File Manager and gave it back the same, so MFS writes
+   work on this CPU. And not new: users of real Macs report the Finder's "-2" and "-3" when copying files to
+   400K MFS disks under System 7.5.3 and 7.5.5, with the space taken all the same (68kmla.org, seen in search
+   results only: the site refuses automated reading). A 400K disk formatted HFS (Option held while clicking
+   One-Sided) is the way round; whether that works on the SE is the owner's next test. The head-select idea of
+   the day (the kernel's copy of port A against the chip's) is not needed to explain any of this and was not
+   tested.
+   The owner's SE then settled it from the other side: a 462-byte file pushed onto the One-Sided floppy through
+   the Aurora68 Agent (the File Manager, no Finder) and pulled back came back the same; 17,208 bytes written,
+   none late, 377 address fields and 158 data fields whole. So the drive, the driver and MFS writes work, and
+   what fails is the Finder's copy onto an MFS volume. Holding Option or Shift at One-Sided made no difference
+   the owner could see, and the Finder then refused to erase that disk ("open files"), on a fresh start. In the
+   testbed an untouched MFS volume erases without a word, and the Finder has one file open on it from the mount
+   on (file number 1, the resource fork: its Desktop file), so the refusal belongs to that disk's state after
+   the failed copies, not to MFS volumes as such. To see which file it is, the remote control's `state` now
+   lists the File Manager's open files (`open_files`: the FCB buffer at $34E read from the kernel, nothing
+   run on the Mac).
+   The owner's `state` with the One-Sided floppy in, on a fresh start, before and after the refused erase: file
+   number 1 of the floppy (the Finder's Desktop file) open twice, its resource fork once for writing and once
+   read-only; the testbed's MFS volume has the first only. Who makes the second is not known (none of
+   Aurora68's programs asks the Desktop Manager: the Agent stopped in its first version). And the testbed does
+   not show the failed copy either: on an MFS volume served as the card's disk the Finder copied a 57-byte text
+   file and a 4 KB application by drag, and the Agent wrote 100,000 bytes that came back the same. So what fails
+   on the SE needs something the testbed's volume lacks: the floppy drive itself (the Finder treats a disk that
+   can be ejected differently), the file both people tried ("Write Sample"), or an extension on that Mac. Next,
+   on the owner's SE: the same copy with extensions off, and with another file.
+   To see it rather than guess, the kernel now follows the File Manager's calls on a floppy
+   (`psmac_crash.c`, `fst_record`: M68K_Exception hands over the A-line traps Open, OpenRF, Close, Read, Write,
+   Create, Delete, Rename, Get/SetFileInfo, Allocate, Get/SetEOF, SetFPos, FlushVol, Mount, Unmount, Eject and
+   HFSDispatch; those on a volume in drive 1 or 2, or on a file of one, are kept with their parameter block's
+   fields, the program in front, and the result read from the block at the first trap after the call). The
+   heartbeat prints each once as `[MAC:FS]` lines. It is off unless `mac.fstrace=on` (on main since 0.20); `mac.fstrace=all` takes every
+   volume but the startup one (the testbed, which has no floppy: there it shows the Finder open the MFS
+   volume's Desktop file read-only, close it, and open it again for writing).
+   The first trace that recorded anything (the first build looked for a floppy's volume by the wrong field of
+   the VCB: the drive number is at +72) changed the picture. On the owner's SE, as the One-Sided floppy mounts,
+   the Finder opens the Desktop file's resource fork (reference 1694), writes a new, empty resource map (16
+   bytes at 0, 30 at 256), closes it, and opens it again for writing: -49, "already open for writing", with
+   1694 as the open path. It then opens it read-only (1788). From there everything follows: the Finder's SetEOF
+   on its read-only Desktop file answers -61 at every copy (and the copy is given up after the new file's
+   SetEOF, before any byte of it is written, and the file deleted), and Unmount fails for the open file, which
+   is the Finder's "open files" at Erase Disk. So the Close leaves the file open, at every mount (the map is
+   written again each time: it never reaches the disk's directory). The testbed does not: the same calls on a
+   fresh MFS volume served as the card's disk end with the file closed and the second open granted, with 16, 64
+   and 128 MiB (the owner's SE has 128, and the Finder's code there is above 16 MiB: not that). Two things said
+   earlier in this item do not hold: the driver's -50 is also what its Status call 6 (the format list) answers
+   a caller that gives it no room, so it need not be a refused read or write, and the "read at byte
+   2,953,835,008" came from the once-a-millisecond look at the driver's queue, which can catch a block being
+   filled in. What makes the Close fail on the floppy is the open question; the trace now also keeps the calls
+   made to the floppy's driver itself (Read, Write, Control and Status to reference -5, with csCode and
+   result) and says of each Close whether the file's control block was seen free afterwards.
+   With that (floppy tests 7 and 8 on the owner's SE): inside the Finder's Close of the Desktop file the file
+   system makes one read of the floppy at byte 3,019,901,952 ($B4000C00), which the driver answers with -50, and
+   the Close leaves the file open. So the request at an impossible position is real after all (taken back two
+   paragraphs up), and the -50 belongs to it. The registers and the block at that call: the file system's own
+   parameter block ($3A4), ioBuffer $0000001C, ioPosOffset $B4000C00 (the same value on a start with another
+   TimeDBRA, so not a count of a timing loop, as was guessed for a day), A1 $1C, D3 $55550004 (the directory
+   block of the file's entry, 4, in its low word), return addresses in RAM ($0006E982, $0002B184). A buffer at
+   $1C and a block number of $005A0006 are a cache buffer's fields read through a wrong pointer. The testbed's
+   System 7.1 has other code at the matching place ($8BC behind its own driver read), so what made the call on
+   the SE is not in a clean System 7.1 with Aurora68's extensions as the testbed has them, or sits elsewhere
+   there. Not found yet. Next on the SE: the same mount with extensions off.
+   **It is QuickTime.** With extensions off the copy and the erase work, and the trace shows the Close closing
+   and no read at an impossible position. Taking extensions out by halves went wrong once (below, item 169's
+   first paragraph), so the culprit was looked for in the trace instead: with extensions on, code at $0026F156
+   reads the floppy's block 0 from the driver as the disk mounts, which neither the testbed nor the
+   extensions-off start does, and the bad call's return address lies beside a table of some hundred pointers
+   into that same code. Reading every mounted volume's boot block is QuickTime 2.x's AutoPlay. The owner then
+   took QuickTime 2.5.1 out of the Extensions folder: a file copied onto the One-Sided disk. So on this
+   machine the Finder cannot write to an MFS (400K, One-Sided) floppy while QuickTime 2.5.1 is loaded; reading
+   it, and writing it through the File Manager from a program in the system heap (the Agent), work with it
+   loaded. Whether a real Macintosh with QuickTime 2.x does the same is not shown here (users of System 7.5.3
+   and 7.5.5, which carry QuickTime 2.x, report the Finder's -2 and -3 on 400K disks), nor whether turning
+   QuickTime's AutoPlay off is enough. 800K and other HFS disks are not affected. The floppy drive, its driver
+   and the kernel's floppy code were never at fault in this item.
+169. **Two ways the Mac stopped during that search, both ours (30 November 2026).** (a) With the file "Lagoon
+   EtherTalk" out of the Extensions folder the Mac hung at the Finder's start, the menu bar empty, also with
+   extensions off: the 68k at one address in the system heap ($00054A54) at full speed, interrupts and the
+   pointer alive, no SCC access. AppleTalk is set to that connection file; without it the start does not get
+   past whatever replaces it on this machine. Not looked into further; the file was put back with hfsutils on
+   the card's image. A missing connection file must not hang the Mac: open. (b) A start with the One-Sided
+   floppy in the drive ended with the 68k stopped for good: `Unhandled page fault ... read from
+   0xbad0bad0bad0bad0`, 68k PC $07FC2736 (the Finder). An invalid address read by the 68k is answered with
+   $BAD0BAD0 (the bus's hole), but the answer was 64 bits wide whatever the size of the read, and the abort
+   handler puts all of it into the register; the Finder then followed that register as a pointer, an address
+   above 4 GiB that `psmac_bus_read` declines, and a declined fault stops the core. Now a read of four bytes or
+   fewer is answered with 32 bits, and an address whose upper half is $BAD0BAD0 is taken by its lower half, in
+   reads and writes: following such a pointer is one more read of nothing, as on the bus. Checked in the
+   testbed (the solo board to the Finder, the MFS volume mounted); the case itself needs a program that follows
+   a bad pointer.

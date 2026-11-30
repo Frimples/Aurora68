@@ -18,6 +18,7 @@
 extern int psmac_mmu_full;                  /* psmac/psmac_mmu.c */
 extern volatile uint32_t psmac_priv_user;   /* privilege violations from user mode under mac.mmu=full */
 struct psmac_crash_args { uint32_t vec, pc, sr, ea, fault, usp, isp, regs[16]; };   /* psmac/psmac_crash.c */
+extern volatile int psmac_fstrace_on, psmac_fstrace_pending;         /* psmac/psmac_crash.c: the floppy tracer wants the File Manager's traps */
 #include "psmac/psmac.h"                    /* psmac_view_for, psmac_views: mac.mmu=full's user and supervisor views */
 #endif
 
@@ -44,8 +45,20 @@ uint32_t M68K_Exception(uint32_t M68k_SR, uint32_t type_and_format, uint32_t, ui
            word from the same address, so it is mapped. */
         uint32_t vec = type_and_format & 0x0fff;
         int record;
-        if (vec == 0x28)
-            record = ((*(volatile uint16_t *)(uintptr_t)(M68k_PC & ~1u)) & ~0x0400) == 0xA9C9;
+        if (vec == 0x28) {
+            uint16_t tw = *(volatile uint16_t *)(uintptr_t)(M68k_PC & ~1u);
+            record = (tw & ~0x0400) == 0xA9C9;
+            // the File Manager's traps for the floppy tracer (psmac_crash.c, docs/08 item 168): Open, Close, Read,
+            // Write, Create, Delete, OpenRF, Rename, Get/SetFileInfo, Un/MountVol, Allocate, Get/SetEOF, FlushVol,
+            // Eject, SetFPos, HFSDispatch
+            if (!record && psmac_fstrace_pending) {
+                record = 1;                      // any trap after a traced call: its result is in its block by now
+            }
+            if (!record && (tw & 0xf800) == 0xa000 && psmac_fstrace_on) {
+                uint32_t n = tw & 0xff;
+                record = (n < 0x20 && ((0x008fff3fu >> n) & 1)) || n == 0x44 || n == 0x60;   // 4, 5: Control, Status
+            }
+        }
         else if (vec == 0x2c && globals.fpu_disable &&
                  ((*(volatile uint16_t *)(uintptr_t)(M68k_PC & ~1u)) & 0x0e00) == 0x0200) {
             /* mac.fpu=none: an FPU instruction (coprocessor 1) on a Mac without one is the probe of the ROM,

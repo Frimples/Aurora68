@@ -960,6 +960,92 @@ static uint32_t iwm_rd_hist[5];                  // under 8, 8-12, 12-14.8, 14.8
 static struct { uint32_t bytes, n[6]; uint64_t t[6], gap; } iwm_k_rd;
 static uint64_t iwm_k_rd_last;                   // the last nibble's time
 static int16_t dskerr_seen;                      // DskErr ($142) when last looked at
+// docs/08 item 168: the Sony driver's state when DskErr turns to an error that is not a disk's (paramErr -50 and the
+// like, -1 to -63): the request's byte offset (the DCE's dCtlPosition), the drive being used, and both drives'
+// records (track, write-protect, disk in place, installed, two-sided, MFM), so a log says which block the driver
+// refused and what it took the disk for. The IIci ROM's SonyVars ($134): the DCE at +0, the drive at +$12, the
+// drive records at +$4A (drive 1) and +$8C (drive 2).
+#define SONY_SNAP_N 4
+static struct { int16_t err; uint16_t drive; uint32_t pos, dce, d1[7], d2[7]; } sony_snap[SONY_SNAP_N];
+static uint32_t sony_snap_n;
+static void sony_snapshot(int16_t err)
+{
+    int ok = 0;
+    uint32_t q = sony_snap_n < SONY_SNAP_N ? sony_snap_n : SONY_SNAP_N - 1;   // the first three and the latest
+    sony_snap_n++;
+    uint32_t sv = psmac_mac_rd32(0x134, &ok);
+    if (!ok || !sv || sv >= 0x40000000u) return;
+    sony_snap[q].err = err;
+    sony_snap[q].dce = psmac_mac_rd32(sv, &ok);
+    sony_snap[q].drive = (uint16_t)(psmac_mac_rd32(sv + 0x12, &ok) >> 16);
+    sony_snap[q].pos = sony_snap[q].dce && sony_snap[q].dce < 0x40000000u ? psmac_mac_rd32(sony_snap[q].dce + 0x10, &ok) : 0;
+    for (int j = 0; j < 7; j++) {
+        sony_snap[q].d1[j] = psmac_mac_rd32(sv + 0x4A + 4 * (uint32_t)j, &ok);
+        sony_snap[q].d2[j] = psmac_mac_rd32(sv + 0x8C + 4 * (uint32_t)j, &ok);
+    }
+}
+// docs/08 item 168: the requests the driver works on, followed once a millisecond while the floppy is in use (the
+// DCE's queue head, its parameter block): the trap ($A002 read, $A003 write), ioReqCount, ioActCount, the position
+// mode and offset, and dCtlPosition, kept when a new request comes and brought up to date while it runs
+#define SONY_RQ_N 10
+static struct { uint32_t pb, req, act, act0, off, buf, pos, ms; uint16_t trap, mode; } sony_rq[SONY_RQ_N];
+static uint32_t sony_rq_n;
+static void sony_rq_sample(void)
+{
+    int ok = 0;
+    uint32_t sv = psmac_mac_rd32(0x134, &ok);
+    if (!ok || !sv || sv >= 0x40000000u) return;
+    uint32_t dce = psmac_mac_rd32(sv, &ok);
+    if (!ok || !dce || dce >= 0x40000000u) return;
+    uint32_t pb = psmac_mac_rd32(dce + 8, &ok);
+    if (!ok || !pb || pb >= 0x40000000u) return;
+    uint16_t trap = (uint16_t)(psmac_mac_rd32(pb + 6, &ok) >> 16);
+    uint32_t req = psmac_mac_rd32(pb + 0x24, &ok), act = psmac_mac_rd32(pb + 0x28, &ok);
+    uint32_t off = psmac_mac_rd32(pb + 0x2e, &ok), pos = psmac_mac_rd32(dce + 0x10, &ok);
+    uint32_t q = (sony_rq_n + SONY_RQ_N - 1) % SONY_RQ_N;
+    if (!sony_rq_n || sony_rq[q].pb != pb || sony_rq[q].trap != trap || sony_rq[q].req != req || sony_rq[q].off != off
+        || act < sony_rq[q].act) {
+        q = sony_rq_n++ % SONY_RQ_N;             // a new request
+        sony_rq[q].pb = pb; sony_rq[q].trap = trap; sony_rq[q].req = req; sony_rq[q].off = off;
+        sony_rq[q].act0 = act;                   // ioActCount as the driver had it when first seen here
+        sony_rq[q].mode = (uint16_t)(psmac_mac_rd32(pb + 0x2c, &ok) >> 16);
+        sony_rq[q].buf = psmac_mac_rd32(pb + 0x20, &ok);
+        sony_rq[q].ms = 0;
+    }
+    sony_rq[q].act = act;
+    sony_rq[q].pos = pos;
+    sony_rq[q].ms++;
+}
+static void sony_rq_print(void)
+{
+    if (!sony_rq_n) return;
+    uint32_t n = sony_rq_n < SONY_RQ_N ? sony_rq_n : SONY_RQ_N;
+    kprintf("[PSMAC:IWM]   the Sony driver's latest requests (%u so far; trap, ioReqCount, ioActCount when first seen > "
+            "when last seen, mode, ioPosOffset, dCtlPosition, ms seen):", sony_rq_n);
+    for (uint32_t j = sony_rq_n - n; j < sony_rq_n; j++) {
+        uint32_t q = j % SONY_RQ_N;
+        kprintf(" %04x %u %u>%u m%04x @%u pos %u %ums;", sony_rq[q].trap, sony_rq[q].req, sony_rq[q].act0, sony_rq[q].act, sony_rq[q].mode, sony_rq[q].off, sony_rq[q].pos, sony_rq[q].ms);
+    }
+    kprintf("\n");
+}
+static void sony_snap_print(void)
+{
+    uint32_t n = sony_snap_n < SONY_SNAP_N ? sony_snap_n : SONY_SNAP_N;
+    for (uint32_t q = 0; q < n; q++) {
+        kprintf("[PSMAC:IWM]   the Sony driver at DskErr %d (%u so far): drive %u, the request at byte %u (block %u), DCE %08x | "
+                "drive 1: track %u, write-protect %02x, disk %02x, installed %02x, two-sided disk %02x, MFM %02x | drive 2: "
+                "track %u, write-protect %02x, disk %02x, installed %02x, two-sided disk %02x, MFM %02x | records",
+                sony_snap[q].err, sony_snap_n, sony_snap[q].drive, sony_snap[q].pos, sony_snap[q].pos >> 9, sony_snap[q].dce,
+                sony_snap[q].d1[0] >> 16, (sony_snap[q].d1[0] >> 8) & 0xff, sony_snap[q].d1[0] & 0xff, sony_snap[q].d1[1] >> 24,
+                (sony_snap[q].d1[4] >> 8) & 0xff, sony_snap[q].d1[5] & 0xff,
+                sony_snap[q].d2[0] >> 16, (sony_snap[q].d2[0] >> 8) & 0xff, sony_snap[q].d2[0] & 0xff, sony_snap[q].d2[1] >> 24,
+                (sony_snap[q].d2[4] >> 8) & 0xff, sony_snap[q].d2[5] & 0xff);
+        for (int j = 0; j < 7; j++) kprintf(" %08x", sony_snap[q].d1[j]);
+        kprintf(" /");
+        for (int j = 0; j < 7; j++) kprintf(" %08x", sony_snap[q].d2[j]);
+        kprintf("\n");
+    }
+}
 static uint32_t dskerr_n[20], dskerr_other;      // its changes by value: -64 to -83, others
 static uint64_t dskerr_t;
 int psmac_se_floppy_busy(void);
@@ -1392,10 +1478,15 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
     }
     if (t1 - dskerr_t >= asc_hz() / 1000) {      // the driver's DskErr ($142), looked at once a millisecond
         int ok = 0;
+        if (!psmac_se_iwm_stream(t1)) sony_rq_sample();   // and the request it works on, outside a sector (item 168)
         int16_t de = (int16_t)(psmac_mac_rd32(0x140, &ok) & 0xffff);
         dskerr_t = t1;
         if (ok && de != dskerr_seen) {
             dskerr_seen = de;
+            static int first_65;
+            if ((de < 0 && de > -64 && de != -1) || (de == -65 && !first_65++)) {
+                sony_snapshot(de);               // not a disk's error: what the driver was asked (item 168); the first
+            }                                    // -65 (no disk) as well, so a log shows the records as the driver keeps them
             if (de <= -64 && de >= -83) {
                 dskerr_n[-64 - de]++;
             } else if (de) {
@@ -2983,6 +3074,8 @@ static void iwm_report(void)
           if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
         iwm_tr_print();
         iwm_fd_print();
+        sony_snap_print();
+        sony_rq_print();
         if (iwm_jm_all) {                        // in every report once there is one (docs/08 item 163)
             kprintf("[PSMAC:IWM]   68k code translated inside a sector or a track: %u blocks so far; the first at", iwm_jm_all);
             for (uint32_t j = 0; j < iwm_jm_n; j++) {
