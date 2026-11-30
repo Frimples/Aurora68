@@ -1152,6 +1152,9 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
 
     __m68k_state->JIT_UNIT_COUNT++;
     __m68k_state->JIT_CACHE_MISS++;
+#ifdef PSMAC
+    { extern void psmac_se_jit_miss(uint32_t pc); psmac_se_jit_miss((uint32_t)(uintptr_t)m68kcodeptr); }   // docs/08 item 163
+#endif
 
     if (debug) {
         kprintf("[ICache]   Block checksum: %08x, Fingerprint: %08x\n", unit->mt_CRC32, unit->mt_Fingerprint);

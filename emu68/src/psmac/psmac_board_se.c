@@ -864,12 +864,29 @@ static uint32_t psmac_jit_translations(void)
 // sectors are translated at every instruction of theirs once, at start; ROM blocks are never re-checked by CRC
 // (M68K_VerifyUnit's quick path), so they stay valid for the whole run. mac.iwmprewarm=off leaves it.
 uint32_t psmac_iwm_prewarmed;
+// docs/08 item 163: the 68k code core 0 translated while the floppy was in use (an IWM access in the last 5 ms): each
+// costs tens of microseconds between two bytes, so the report names the first addresses and the prewarm can take them in
+#define IWM_JM_N 40
+static uint32_t iwm_jm_pc[IWM_JM_N], iwm_jm_n, iwm_jm_all;
+int psmac_se_floppy_busy(void);
+void psmac_se_jit_miss(uint32_t pc)
+{
+    if (!psmac_board_se || psmac_board_solo || !psmac_se_floppy_busy()) {
+        return;
+    }
+    iwm_jm_all++;
+    if (iwm_jm_n < IWM_JM_N) {
+        iwm_jm_pc[iwm_jm_n++] = pc;
+    }
+}
 void psmac_se_iwm_prewarm(void)
 {
     static const uint32_t ranges[][2] = {
         { 0x4086E810u, 0x4086E8F8u },            // the track writer (Initialize)
-        { 0x4086FDDCu, 0x4086FDF2u },            // the delay between sectors
-        { 0x408701B8u, 0x408703EEu },            // the sector writer, its loop at $40870274-$40870346
+        // the delay between sectors, the code that reads a sector's address field and calls the reader or the
+        // writer ($4086FDF2-$4086FF7E: the owner's first sector writes met its translation, 183 us between the
+        // address field and the write, docs/08 item 163), the reader, the sector writer ($40870274-$40870346 its loop)
+        { 0x4086FDDCu, 0x408703EEu },
     };
     extern int psmac_mmu_full;
     extern const char *psmac_option(const char *);
@@ -2761,6 +2778,13 @@ static void iwm_report(void)
         { extern uint32_t psmac_bus_floppy_turns(void); static uint32_t ft_last; uint32_t ft = psmac_bus_floppy_turns();
           if (ft != ft_last) { kprintf("[PSMAC:IWM]   the bus core inside sectors: %u turns that served the floppy alone (no log, screen or speaker work) so far\n", ft); ft_last = ft; } }
         iwm_tr_print();
+        if (iwm_jm_all) {                        // in every report once there is one (docs/08 item 163)
+            kprintf("[PSMAC:IWM]   68k code translated while the floppy was in use: %u blocks so far; the first at", iwm_jm_all);
+            for (uint32_t j = 0; j < iwm_jm_n; j++) {
+                kprintf(" %08x", iwm_jm_pc[j]);
+            }
+            kprintf("\n");
+        }
         kprintf("[PSMAC:IWM]   answered here while the floppy is in use: VIA port A reads %u, its writes not sent (no pin "
                 "changed) %u, SCC RR3 after a pointer 3 %u, SCC control reads while writing %u | the ROM's delay routine "
                 "($4086FDDC, 17 reads and write-backs of port A): %u times, the first %u.%u us, %u.%u-%u.%u, %u.%u on average "

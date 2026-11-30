@@ -8098,3 +8098,16 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    tried: `psmac_display_poll` now converts no band while the floppy is in use (an IWM access in the last 5 ms),
    never while the IWM writes, and while it reads only for 25 ms once a second; the report counts the waits.
    Floppy test 11. The owner can also try `mac.console=hdmi` (no second screen) with any kernel.
+163. **A format runs through; the first sector writes meet the translator (30 November 2026).** The owner's SE with
+   item 162's kernel (floppy test 11): 1,443,081 bytes in 172 runs, the 160 tracks of an 800K disk and 12 sector
+   writes; no byte late inside a track (the HDMI picture waited 145 times), the two "late" bytes of the tracks
+   their first, where the figure counts from the start of a waited write and the chip saw them 9 us apart. Then
+   "Initialization failed" all the same: 13 late bytes with a translation in them, 20 to 62 us, in the sector
+   writes, whose timeline shows 183 us between the last read of the address field and the first access of the
+   write and 27 us before the second byte; the driver's last error -71, no data mark, when it read back. Item
+   155 translated the sector writer ahead ($408701B8-$408703EE) and the delay routine, not the code that reads
+   the address field and calls the writer ($4086FDF2-$4086FF7E), which a session that has only read and
+   formatted has never run on its write side. The range is now one, $4086FDDC-$408703EE. Whether that is all of
+   it is not known (the System may run code of its own between the two), so `M68K_GetTranslationUnit` now tells
+   the board layer of every block translated while the floppy is in use, and the report lists the first forty
+   addresses. Built, host test run; not run in the MAME SE. Floppy test 12.
