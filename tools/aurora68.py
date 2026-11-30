@@ -727,6 +727,7 @@ TYPES = {'.txt': ('TEXT', 'ttxt'), '.text': ('TEXT', 'ttxt'), '.mp3': ('MPG3', '
 def mac_name(local):
     """a local file's name as a Mac name: 31 characters, no colons"""
     n = os.path.basename(local).replace(':', '-')
+    n = ''.join(c for c in n if ord(c) >= 32 and ord(c) != 127).strip()    # no control characters (macOS's "Icon\r")
     return n[:31]
 
 
@@ -1355,12 +1356,15 @@ def main():
         import copy, shutil
 
         def push_tree(top, dest, make_top):
-            """every file under the folder top into the Mac folder dest (a path ending in a colon), its folders made on the way"""
+            """every file under the folder top into the Mac folder dest (a path ending in a colon), its folders made on the
+            way. One file's failure does not stop the rest: returns (sent, there already, skipped, failures)"""
             b = copy.copy(a)
             b.mkdir = True
-            n = 0
+            sent, there, skipped, failed = 0, 0, [], []
             for root, dirs, files in os.walk(top):
-                dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '__MACOSX')
+                for d in [d for d in dirs if not mac_name(d)]:
+                    skipped.append(os.path.join(root, d))
+                dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '__MACOSX' and mac_name(d))
                 rel = os.path.relpath(root, top)
                 folder = dest + ''.join(mac_name(x) + ':' for x in ([] if rel == '.' else rel.split(os.sep)))
                 if rel != '.' or make_top:
@@ -1371,27 +1375,45 @@ def main():
                 for name in sorted(files):
                     if name.startswith('.'):
                         continue                            # an AppleDouble ._ file goes with its file; .DS_Store
-                    push_one(r, b, os.path.join(root, name), folder)
-                    n += 1
-            return n
+                    if not mac_name(name) or name == 'Icon\r':
+                        skipped.append(os.path.join(root, name))   # macOS's invisible custom-icon file, or no usable name
+                        continue
+                    try:
+                        push_one(r, b, os.path.join(root, name), folder)
+                        sent += 1
+                    except RuntimeError as e:
+                        if 'there already' in str(e):       # a run before this one sent it: --force sends it again
+                            there += 1
+                        else:
+                            failed.append(f'{os.path.join(root, name)}: {e}')
+                            print(f'aurora68.py: not sent: {failed[-1]}', file=sys.stderr)
+            return sent, there, skipped, failed
+
+        def tree_report(what, into, res):
+            sent, there, skipped, failed = res
+            print(f'{a.local}: {sent} file{"s" if sent != 1 else ""} {what} "{into}"'
+                  + (f', {there} there already (--force sends them again)' if there else '')
+                  + (f', {len(skipped)} skipped (no name the Mac can use)' if skipped else '')
+                  + (f', {len(failed)} NOT sent (listed above)' if failed else ''))
+            if failed:
+                sys.exit(1)
 
         dest = a.path if a.path.endswith(':') else a.path + ':'
         if os.path.isdir(a.local):
             # a folder: itself into the Mac folder named, with everything in it (archives inside go as they are)
             top = os.path.normpath(a.local)
             into = dest + mac_name(top) + ':'
-            n = push_tree(top, into, True)
-            print(f'{a.local}: {n} file{"s" if n != 1 else ""} sent into "{into}"')
+            tree_report('sent into', into, push_tree(top, into, True))
         else:
             tmp = None if a.keep_archive else unar_unpack(a.local)
             if tmp is None:
                 push_one(r, a, a.local, a.path)
             else:
                 try:
-                    n = push_tree(tmp, dest, False)
+                    res = push_tree(tmp, dest, False)
                 finally:
                     shutil.move(tmp, tmp + '.sent')         # the unpacked copy, left in the system's temporary folder
-                print(f'{a.local}: {n} file{"s" if n != 1 else ""} unpacked with unar and sent into "{dest}"')
+                tree_report('unpacked with unar and sent into', dest, res)
     elif a.cmd == 'mkdir':
         print(r.mkdir(a.path, a.parents))
     elif a.cmd == 'rm':
