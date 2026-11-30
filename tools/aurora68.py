@@ -560,9 +560,20 @@ def native_forks(local):
         rsrc, finfo = native_mac_forks(local)
     else:
         return None
+    # unar on macOS gives every file it unpacks a Finder info record, all zeros when the archive held no type or
+    # creator: that is no Finder info, and the file goes as plain data with a type from its extension
+    if len(finfo) >= 8 and finfo[0:8] == bytes(8):
+        finfo = finfo[8:10] if len(finfo) >= 10 and finfo[8:10] != bytes(2) else b''
+        if not finfo and not rsrc:
+            return None
     if not rsrc and len(finfo) < 10:
         return None
-    ftype, creator = (finfo[0:4], finfo[4:8]) if len(finfo) >= 8 else (b'????', b'????')
+    if len(finfo) >= 8:
+        ftype, creator = finfo[0:4], finfo[4:8]
+    else:
+        guess = TYPES.get(os.path.splitext(local)[1].lower(), ('????', '????'))
+        ftype, creator = guess[0].encode('mac_roman'), guess[1].encode('mac_roman')
+        finfo = ftype + creator + (finfo if len(finfo) == 2 else b'')
     flags = struct.unpack('>H', finfo[8:10])[0] if len(finfo) >= 10 else 0
     with open(local, 'rb') as f:
         data = f.read()
@@ -676,7 +687,10 @@ def push_one(r, a, local, mac_path):
         elif not macbinary_info(head[:128], size):
             conv = native_forks(local)        # macOS: a resource fork or Finder info of its own
             if conv:
-                print(f'{local}: its resource fork and Finder info go with it', file=sys.stderr)
+                cm = macbinary_info(conv[:128], len(conv))
+                what = (f'its resource fork ({cm["rsrc"]} bytes)' if cm['rsrc'] else 'no resource fork') + \
+                       f', type {cm["type"]} creator {cm["creator"]}'
+                print(f'{os.path.basename(local)}: {what}', file=sys.stderr)
         if conv:
             import io
             src = None
