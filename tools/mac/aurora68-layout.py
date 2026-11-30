@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: MPL-2.0
 """aurora68-layout.py - the Aurora68 Macintosh programs in their folders, on a PC or on an HFS disk.
 
-    aurora68-layout.py stage OUTDIR [--build mac/build]
+    aurora68-layout.py stage OUTDIR [--build mac/build] [--lagoon DIR]
         the release's layout as folders of MacBinary files (the release zip's Mac/ folder)
-    aurora68-layout.py disk IMAGE [--part N] [--build mac/build]
+    aurora68-layout.py disk IMAGE [--part N] [--build mac/build] [--lagoon DIR]
         the same layout onto an HFS volume that is not a startup disk (Aurora68-Apps.img, the release's programs disk)
+    --lagoon DIR: Lagoon for the Mac (network shares: SMB, AFP, NFS on the desktop) from DIR, its build/mac
+        (Lagoon.bin and LagoonEtherTalk.bin, built in the Lagoon repository with make -f Makefile.mac), into the
+        folder "Lagoon" with its Read Me; left out when not given (Lagoon is a separate program, GPL-2.0-only)
     aurora68-layout.py install IMAGE [--part N] [--build mac/build] [--music FILE ...]
                        [--films FILE ...] [--films-creator CODE] [--remove-old] [--rebuild-desktop] [--startup-log]
         onto a System 7 (or 6) startup disk: the extensions into the System Folder's Extensions
@@ -31,6 +34,8 @@ The layout (the build products of `make -C mac`, their Finder names inside the M
       Display/                Aurora68 Display, Aurora68 Screens, Aurora68 Colour, Aurora68 Depth 8
       Network/                Aurora68 Network, Aurora68 Wi-Fi, Aurora68 Bluetooth, Aurora68 Ping
       System/                 Aurora68 Slots, Aurora68 Log, Aurora68 Status
+      Lagoon/                 Lagoon, Lagoon EtherTalk, Lagoon Read Me     (with --lagoon: network shares on the
+                              desktop through AppleShare, docs/09 "Lagoon on the programs disk")
       Extensions (to install)/  Aurora68 Disk, Aurora68 Machine, Aurora68 Screen Setup, Aurora68 Sound,
                               Aurora68 Menu Extras, Aurora68 Agent, Read Me     (stage and disk only;
                               install puts them into the System Folder)
@@ -110,6 +115,36 @@ Aurora68 Video Decoder - QuickTime's Cinepak, Apple Video, Animation and Graphic
 """
 
 
+LAGOON_FOLDER = 'Lagoon'
+# (build file, Finder name)
+LAGOON = [('Lagoon.bin', 'Lagoon'), ('LagoonEtherTalk.bin', 'Lagoon EtherTalk')]
+LAGOON_README = """Lagoon - network shares on the Mac's desktop
+
+Lagoon connects to the shares of Windows PCs, Macs, Samba and NAS boxes (SMB 2/3), older Macs and
+Netatalk (AFP) and Unix machines (NFS v3), and puts them on the desktop as AppleShare volumes:
+the Finder opens and copies them like any server. Its own Download and Upload buttons copy single
+files without the desktop.
+
+Installing
+  1. Lagoon needs Riptide, the Mac's TCP/IP for Aurora68 (Riptide extension and Riptide Prefs),
+     installed and working (Aurora68 Network, Aurora68 Ping).
+  2. Drag "Lagoon EtherTalk" onto the closed System Folder: the Finder puts it into Extensions.
+  3. Drag "Lagoon" to your hard disk.
+  4. Restart. Network control panel: choose Lagoon EtherTalk (it may show as "Lagoon Wi-Fi").
+     Chooser: AppleTalk Active.
+  5. Open Lagoon, add a share with New... (or Browse network...), select it and click
+     Put on Desktop. Several shares can be on the desktop at once.
+
+If Put on Desktop says "AppleTalk error -5016", AppleTalk is not running over Lagoon EtherTalk
+(steps 2 and 4).
+
+Lagoon is free software under the GNU General Public License, version 2 only (GPL-2.0-only), a
+program of its own on this disk beside Aurora68's (which are MPL-2.0). Its source code, and the
+licence's text: https://github.com/farsonic/Lagoon (the Mac port: branch mac-port, docs/mac.md).
+A copy of the source code is also available on request from the people who gave you this disk.
+"""
+
+
 class HFS:
     """hfsutils with a HOME of its own"""
     def __init__(self, image, part=None):
@@ -154,7 +189,20 @@ def build_path(build, f):
     return p
 
 
-def stage(build, out):
+def lagoon_files(lagoon):
+    """Lagoon's two files from its build folder, or [] without --lagoon"""
+    if not lagoon:
+        return []
+    out = []
+    for f, name in LAGOON:
+        p = os.path.join(lagoon, f)
+        if not os.path.exists(p):
+            sys.exit(f"{p}: not built (in the Lagoon repository: make -f Makefile.mac)")
+        out.append((p, name))
+    return out
+
+
+def stage(build, out, lagoon=None):
     root = os.path.join(out, FOLDER)
     for f, folder, _ in APPS:
         d = os.path.join(root, folder)
@@ -167,7 +215,15 @@ def stage(build, out):
         shutil.copy2(build_path(build, f), d)
     with open(os.path.join(d, 'Read Me.txt'), 'w') as t:
         t.write(EXT_README)
-    print(f"{root}: {len(APPS)} programs, {len(EXTENSIONS)} extensions")
+    lg = lagoon_files(lagoon)
+    if lg:
+        d = os.path.join(root, LAGOON_FOLDER)
+        os.makedirs(d, exist_ok=True)
+        for p, _ in lg:
+            shutil.copy2(p, d)
+        with open(os.path.join(d, 'Lagoon Read Me.txt'), 'w') as t:
+            t.write(LAGOON_README)
+    print(f"{root}: {len(APPS)} programs, {len(EXTENSIONS)} extensions{', Lagoon' if lg else ''}")
 
 
 def put_apps(h, build, top):
@@ -178,14 +234,26 @@ def put_apps(h, build, top):
     h.mkdir(f'{top}:Aurora68 Play:Music')
 
 
-def readme(h, folder):
+def readme(h, folder, text=EXT_README, name='Read Me'):
     with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as t:
-        t.write(EXT_README)
-    h.run('hcopy', '-t', t.name, f'{folder}:Read Me')
+        t.write(text)
+    h.run('hcopy', '-t', t.name, f'{folder}:{name}')
     os.unlink(t.name)
 
 
-def disk(build, image, part):
+def put_lagoon(h, lagoon, top):
+    lg = lagoon_files(lagoon)
+    if not lg:
+        return False
+    d = f'{top}:{LAGOON_FOLDER}'
+    h.mkdir(d)
+    for p, _ in lg:
+        h.put(p, d)
+    readme(h, d, LAGOON_README, 'Lagoon Read Me')
+    return True
+
+
+def disk(build, image, part, lagoon=None):
     h = HFS(image, part)
     try:
         put_apps(h, build, f':{FOLDER}')
@@ -193,9 +261,10 @@ def disk(build, image, part):
         for f, _ in EXTENSIONS:
             h.put(build_path(build, f), f':{FOLDER}:{EXT_FOLDER}')
         readme(h, f':{FOLDER}:{EXT_FOLDER}')
+        lg = put_lagoon(h, lagoon, f':{FOLDER}')
     finally:
         h.close()
-    print(f"{image}: the Aurora68 folder")
+    print(f"{image}: the Aurora68 folder{' and Lagoon' if lg else ''}")
 
 
 def install(build, image, part, music, remove_old, rebuild_desktop, startup_log, films=None, films_creator='A68V'):
@@ -270,10 +339,11 @@ if __name__ == '__main__':
     ap.add_argument('--remove-old', action='store_true', help='also take away the programs under their old names')
     ap.add_argument('--rebuild-desktop', action='store_true', help="delete the Finder's desktop database")
     ap.add_argument('--startup-log', action='store_true', help='Aurora68 Log into Startup Items')
+    ap.add_argument('--lagoon', help="Lagoon's build/mac folder (Lagoon.bin, LagoonEtherTalk.bin): the folder Lagoon (stage, disk)")
     a = ap.parse_args()
     if a.mode == 'stage':
-        stage(a.build, a.target)
+        stage(a.build, a.target, a.lagoon)
     elif a.mode == 'disk':
-        disk(a.build, a.target, a.part)
+        disk(a.build, a.target, a.part, a.lagoon)
     else:
         install(a.build, a.target, a.part, a.music, a.remove_old, a.rebuild_desktop, a.startup_log, a.films, a.films_creator)

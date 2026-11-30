@@ -31,7 +31,15 @@ for f in mac/build/psmac-*x*.declrom; do cp "$f" "$OUT/aurora68-${f#mac/build/ps
                                                          # and each with the WiFi as the only network card (aurora68-wifi-1024x768.declrom ...)
 # the programs in their folders (21 November 2026: Mac/Aurora68/Aurora68 Play, Display, Network, System,
 # Extensions (to install); docs/09 "The programs and their folders"), as MacBinary files
-python3 tools/mac/aurora68-layout.py stage "$OUT/Mac" --build mac/build
+# Lagoon (network shares on the desktop, a separate GPL-2.0-only program, github.com/farsonic/Lagoon) goes on
+# too when it has been built beside this repository (LAGOON=its build/mac folder; LAGOON= leaves it out)
+LAGOON=${LAGOON-../lagoon/build/mac}
+if [ -n "$LAGOON" ] && [ -f "$LAGOON/Lagoon.bin" ] && [ -f "$LAGOON/LagoonEtherTalk.bin" ]; then
+  LAGOON_OPT="--lagoon $LAGOON"; echo "Lagoon from $LAGOON"
+else
+  LAGOON_OPT=""; echo "Lagoon: not built ($LAGOON), left out"
+fi
+python3 tools/mac/aurora68-layout.py stage "$OUT/Mac" --build mac/build $LAGOON_OPT
 # an HFS disk image (4 MB) with the same folders on it, in the card's root: the kernel mounts it beside the
 # user's own startup disk as the volume "Aurora68" (it has no System, and images named Aurora68* are taken
 # after the user's, psmac_card.c image_scan). Emulators and Disk Copy open it too. hfsutils keeps its
@@ -43,7 +51,7 @@ HOME=$HFSHOME hformat -l "Aurora68" "$IMG" > /dev/null
 HOME=$HFSHOME hcopy -t release/READ-ME-FIRST.txt ":Read Me"
 HOME=$HFSHOME humount
 rm -f "$HFSHOME/.hcwd"; rmdir "$HFSHOME"
-python3 tools/mac/aurora68-layout.py disk "$IMG" --build mac/build
+python3 tools/mac/aurora68-layout.py disk "$IMG" --build mac/build $LAGOON_OPT
 
 echo "== boot files, notes, licences"
 cp release/config.txt release/cmdline.txt release/aurora68-display.txt release/READ-ME-FIRST.txt "$OUT/"
