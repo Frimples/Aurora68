@@ -1244,7 +1244,7 @@ def main():
     p.add_argument('-q', '--quiet', action='store_true', default=argparse.SUPPRESS, help='no progress display')
     p.add_argument('--macbinary', action='store_true'); p.add_argument('--rsrc', action='store_true', help='the resource fork instead of the data fork')
     p.add_argument('--text', action='store_true', help='Mac text to UTF-8 with newlines')
-    p = sub.add_parser('push', help='a file to the Mac (MacBinary keeps its forks and type)'); p.add_argument('local'); p.add_argument('path')
+    p = sub.add_parser('push', help='a file or a folder to the Mac (MacBinary keeps its forks and type)'); p.add_argument('local'); p.add_argument('path')
     p.add_argument('--keep-archive', action='store_true', help='send a StuffIt archive as it is (no unar)')
     p.add_argument('-q', '--quiet', action='store_true', default=argparse.SUPPRESS, help='no progress display')
     p.add_argument('--force', action='store_true', help='replace a file that is there'); p.add_argument('--mkdir', action='store_true', help='make missing folders')
@@ -1352,33 +1352,46 @@ def main():
         print(f'{local}: {got} bytes ({h.get("x-aurora-format")}, {tc}, data {h.get("x-aurora-data-length")}, '
               f'resources {h.get("x-aurora-rsrc-length")}) in {dt:.2f} s, {human(got / max(dt, 1e-3))}/s')
     elif a.cmd == 'push':
-        tmp = None if a.keep_archive else unar_unpack(a.local)
-        if tmp is None:
-            push_one(r, a, a.local, a.path)
-        else:
-            import copy, shutil
+        import copy, shutil
+
+        def push_tree(top, dest, make_top):
+            """every file under the folder top into the Mac folder dest (a path ending in a colon), its folders made on the way"""
             b = copy.copy(a)
             b.mkdir = True
-            dest = a.path if a.path.endswith(':') else a.path + ':'
             n = 0
-            try:
-                for root, dirs, files in os.walk(tmp):
-                    dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '__MACOSX')
-                    rel = os.path.relpath(root, tmp)
-                    folder = dest + ''.join(mac_name(x) + ':' for x in ([] if rel == '.' else rel.split(os.sep)))
-                    if rel != '.':
-                        try:
-                            r.mkdir(folder.rstrip(':'), True)   # empty folders too (MacMAME's Roms, Settings)
-                        except RuntimeError:
-                            pass                # there already
-                    for name in sorted(files):
-                        if name.startswith('.'):
-                            continue            # an AppleDouble ._ file goes with its file; .DS_Store
-                        push_one(r, b, os.path.join(root, name), folder)
-                        n += 1
-            finally:
-                shutil.move(tmp, tmp + '.sent')   # the unpacked copy, left in the system's temporary folder
-            print(f'{a.local}: {n} file{"s" if n != 1 else ""} unpacked with unar and sent into "{dest}"')
+            for root, dirs, files in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '__MACOSX')
+                rel = os.path.relpath(root, top)
+                folder = dest + ''.join(mac_name(x) + ':' for x in ([] if rel == '.' else rel.split(os.sep)))
+                if rel != '.' or make_top:
+                    try:
+                        r.mkdir(folder.rstrip(':'), True)   # empty folders too (MacMAME's Roms, Settings)
+                    except RuntimeError:
+                        pass                                # there already
+                for name in sorted(files):
+                    if name.startswith('.'):
+                        continue                            # an AppleDouble ._ file goes with its file; .DS_Store
+                    push_one(r, b, os.path.join(root, name), folder)
+                    n += 1
+            return n
+
+        dest = a.path if a.path.endswith(':') else a.path + ':'
+        if os.path.isdir(a.local):
+            # a folder: itself into the Mac folder named, with everything in it (archives inside go as they are)
+            top = os.path.normpath(a.local)
+            into = dest + mac_name(top) + ':'
+            n = push_tree(top, into, True)
+            print(f'{a.local}: {n} file{"s" if n != 1 else ""} sent into "{into}"')
+        else:
+            tmp = None if a.keep_archive else unar_unpack(a.local)
+            if tmp is None:
+                push_one(r, a, a.local, a.path)
+            else:
+                try:
+                    n = push_tree(tmp, dest, False)
+                finally:
+                    shutil.move(tmp, tmp + '.sent')         # the unpacked copy, left in the system's temporary folder
+                print(f'{a.local}: {n} file{"s" if n != 1 else ""} unpacked with unar and sent into "{dest}"')
     elif a.cmd == 'mkdir':
         print(r.mkdir(a.path, a.parents))
     elif a.cmd == 'rm':

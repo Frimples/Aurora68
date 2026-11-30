@@ -517,6 +517,7 @@ aurora68.py pull ":Applications:MacPaint" --macbinary           MacPaint.bin: bo
 aurora68.py push MacPaint.bin ":Applications:"                   MacBinary: its forks, type and creator, its name
 aurora68.py push Railgun.hqx ":Games:"                          BinHex: decoded on the computer, sent as MacBinary
 aurora68.py push macmame.sit.hqx ":Games:"                      StuffIt: unpacked with unar, the folder sent
+aurora68.py push MameROMs "Mac Volume:"                        a folder: itself and everything in it, its folders made on the Mac
 aurora68.py push notes.txt ":Documents:" --text                  UTF-8 to Mac Roman, TEXT/ttxt
 aurora68.py push song.mp3 ":Aurora68:Aurora68 Play:Music:"       MPG3/PIPY by the extension
 aurora68.py push x.bin "Mac HD:New:Deeper:x" --mkdir --force --type BINA --creator ????
