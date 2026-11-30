@@ -7980,3 +7980,67 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      (so the nowait byte had landed, in order, before the next request went out), core 0 back from a nowait write in
      5.3 us against a round trip of about 200 us under QEMU. `tools/iwm_write_test.c` still passes (19). Whether a
      byte's work now stays well under 16 us on the GPIO only the SE can say: the next log's "a written byte" lines.
+
+157. **Port A in every Sony loop, answered here; the read side measured (30 November 2026).** Floppy test 5 on the
+   owner's SE: Initialize (Two-Sided) failed again, but the posting worked: `a written byte (166536): per byte IWM
+   polls 4.4 (8.8 us), IWM data 0.9 (0.3 us), SCC 0.0 (0.0 us), VIA 0.9 (4.3 us), other 0.0; outside them 2.6 us of
+   16.3`, and for the 9409 late bytes `IWM polls 1.0 (4.7 us), IWM data 0.9 (0.3 us), VIA 0.9 (9.1 us); outside them
+   1.5 us of 15.8`; underruns in the middle of a run 4310 (14344 with test 4), the last DskErr -69 (badCksmErr, an
+   address field read back wrong). Item 156 had read the track writer's per-byte reads as two SCC control reads; the
+   log said there were none, and one VIA access a byte instead. The owner also wants ordinary reading and writing
+   right, so every Sony loop of the IIci ROM was read for what it touches between two bytes.
+   - *What the loops touch.* (a) The track writer ($4086E86C-$4086E8DC): for every byte `tst.b (a4); bpl` (the IWM's
+     handshake), `move.b d4,(a3)` (its data), then `tst.b (a5); bmi.s +2; move.b (a6),-(sp)`, with a5 = VIA ($1D4) +
+     $1E00 and a6 = SCCRd ($1D8) + 6 (set up at $4086E146): VIA1 register 15, port A without handshake, whose bit 7 is
+     vSCCWrReq, the SCC's W/REQ (0 = a received character waits; the same pin on the SE's VIA), and the SCC's
+     channel A data, read only when a character waits, so that none is lost while interrupts are masked. (b) The
+     read loop ($4086FFCE-): `move.b (a2),(a2); move.b (a3),d1; dbmi d6` before every data-register read, a2 = VIA +
+     $1E00 (set at $4086FFA2): a read and a write-back of port A as a pacing delay. (c) The delay routine $4086FDDC:
+     `movea.l $1D4,a2; adda.w #$1E00,a2; moveq #16,d0; move.b (a2),(a2); dbf d0`, 17 reads and write-backs of port A,
+     about 45-55 us on a IIci's E clock (the SE ROM's own is a `dbra` of 16, about 23 us); it is called by the sector
+     reader at $40870116 between the address field and the search for the data mark, by the sector writer at
+     $40870262 between the address field and the data field, and between sectors at $4087034C and $40870360.
+     (d) The sector reader (set up at $4086FF84) and writer ($408701BE): a5 = SCCRd + 2, a6 = SCCWr + 2, and every
+     few bytes `move.b #3,(a6)` then `tst.b (a5)`: register pointer 3 of channel A, then RR3 (interrupts pending).
+     Port A sits on the SE's E-clock-synchronised VIA: through the PiStorm a read was 2.3-9 us and a write-back
+     another round trip, so the delay routine came out at 17 x (read + write + two faults), 130-250 us, three to five
+     times a IIci's, eating the gap between the address field and the data mark or field; and the read loop's
+     every poll of the data register carried a port A read and write, up to a nibble's 16 us.
+   - *What changed.* While the floppy is in use (`psmac_se_floppy_busy()`: an IWM access within 5 ms; not with
+     `mac.iwmnowait=off` or `mac.sevia15=wire`, not on the Plus, not with the virtual ADB devices on):
+     a read of VIA1 register 15 is answered from the last raw value the wire gave for it, through the same fix-ups as
+     a real read (`via_read_fix`; register 15 has no ADB or clock-chip step); with none under 2 ms old, or after a
+     write of register 1, 15 or 3 went to the wire, it goes to the wire and waits. The value is fetched again without
+     being waited for (`psmac_wire_read_nowait`) at most once a millisecond, where a byte's time is to spare: after a
+     handshake poll that found the IWM's buffer full while writing, after a data-register read with no nibble yet
+     while reading (a fallback in the read itself after 1.5 ms). A write of register 15 whose pins would be the ones
+     already driven (the bits that reach the wire, after the board layer's own: the drive select, the speaker's
+     volume) is not sent; a changed one (PA5, the head select) goes out as before and drops the read copy. Register 1
+     (with handshake: it clears CA1 and CA2) and every other register stay on the wire. Each local port A access lasts
+     one E period at least (1.2766 us from its start, a wait on the counter when the fault was quicker), so the
+     delay routine comes out near the IIci's length instead of four times it or far too short. The SCC's pointer-3
+     write and RR3 read are taken as one: the write of 3 to a control register is held, the read that follows is
+     answered from the last RR3 (under 5 ms old), and the pair goes to the wire again without being waited for at
+     most once a millisecond; a held 3 goes out before any other write to that register, and with no recent RR3 the
+     pair goes out and is waited for. Item 156's RR0 cache while writing now refreshes once a millisecond too.
+   - *What is left per byte.* Writing (the track writer): the handshake poll (about 4.7 us with the fault's way in
+     and out when the byte is due), the posted data write (0.3), the local port A read (1.3, its E period) and the
+     68k's own code (1.5-2.6): about 8 us, against 15.8 for test 5's late bytes. Reading: a poll of the data register
+     (about 3.5 us) and the port A read and write-back (1.3 each), about 6-7 us a turn of the loop, under a nibble's
+     16 us. The delay routine: 34 local accesses at 1.3 us plus the loop, about 50-60 us. The service core between two
+     requests while the floppy is in use: the interrupt poll is skipped while writing, the screen's rows and their
+     check wait (`psmac_se_floppy_busy`), the sound's lines touch the wire only when a sound plays or the ROM changed
+     them; test 5's log says `stalls over 10 us in front of an IWM access: 0 of 666488`. Core 3 (the mailbox, the
+     network, the remote control's server) never takes the wire or its slot.
+   - *The log.* The per-byte breakdown has a sixth kind, `answered here`. New lines: `reads since the start: N
+     nibbles, the gaps between data-register reads in a sector: under 8 us, 8-12, 12-14.8, 14.8-20, over 20 (N over
+     14.8 us: a nibble may have gone by) | DskErr values seen (changes of the word, looked at once a millisecond)`;
+     `a nibble read (N): per byte IWM polls ..., VIA ..., answered here ...`; and `answered here while the floppy is
+     in use: VIA port A reads N, its writes not sent N, SCC RR3 after a pointer 3 N, SCC control reads while writing
+     N | the ROM's delay routine ($4086FDDC, ...): N times, the first x us, min-max, average (a IIci's about 45-55
+     us)`, the delay measured from the first to the last of 34 port A accesses in a row with no other I/O between.
+   - *"Host is down" after the failed format.* The owner's MacBook could not reach the remote control right after
+     test 5's format. The log at Shut Down: `in 137, out 6 ... ARP requests 2, for the Mac's address 2: answered by
+     the kernel 2 ... SYNs 0`. Every ARP request that reached the Pi was answered and no TCP connection attempt
+     reached it, so the MacBook's frames did not arrive over the WiFi then; nothing of tests 5 and 6 runs outside
+     core 0 and the service core.
