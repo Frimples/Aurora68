@@ -50,6 +50,12 @@
   where it was seen, recovers when it safely can and records it in the log, but the cause is not found and the
   catch is not yet tried on the SE (docs/27 sections 11 and 13). Only one screen at a time; `reboot` starts Mac OS.
   Without `mac.linux=` nothing behaves differently. Kernel and release (`linux/`).
+- **Films and music videos no longer leave pictures on other windows either** (docs/08 item 171, docs/16 "Drawn over
+  another window"). The video decoder card drew each picture with the window's region as it was when
+  the picture began, as the Apple II and PC cards did; it now looks at the region between bands of a picture, gives the
+  picture up and draws it again when the region changed, and asks Aurora68 Play 1.8.2 and Aurora68 Video 1.2 to have
+  the Mac repaint what it still drew over another window (also in the background). Kernel, Aurora68 Play and Aurora68
+  Video; an older Play or Video with the new kernel draws as before.
 - **MacMAME 0.28 quits again.** Quitting it hung the Mac with the sound card as the output device: Aurora68 Sound
   closed the device when a second instance closed, and stopped answering the sound manager while a source was still
   open. It now counts its instances and keeps answering (docs/08 item 152). Checked on the owner's SE. Mac programs.
