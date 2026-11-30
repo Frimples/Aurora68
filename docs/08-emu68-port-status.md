@@ -8044,3 +8044,17 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      the kernel 2 ... SYNs 0`. Every ARP request that reached the Pi was answered and no TCP connection attempt
      reached it, so the MacBook's frames did not arrive over the WiFi then; nothing of tests 5 and 6 runs outside
      core 0 and the service core.
+158. **The floppy's port A copy is not fetched inside a sector (30 November 2026).** The owner's SE with item 157's
+   kernel (floppy test 6), Initialize Two-Sided on a high-density disk: of the track's 10,513 bytes 10,482 took
+   under 8 us of work (item 156's kernel: 9 % over 14.8 us), 22 took 8-12, 6 took 12-14.8 and two took more,
+   18.2 us at most; the IWM's underrun flag then showed in 9,830 polls (the rest of the track: the chip stops
+   writing at the first byte that comes late) and the driver ended with -74. The two late bytes' own figures: a
+   poll of 4.8 us, the data byte's posted write 4.8 us, a VIA access of the wire in one of them: the two that met
+   item 157's once-a-millisecond fetch of port A, a slow cycle of an E-clock chip queued in front of the next
+   poll. So inside a sector or a track (a byte written or a nibble read in the last 100 us,
+   `psmac_se_iwm_stream`) the copies (port A, RR3 after a pointer 3, RR0) are used whatever their age and
+   nothing is fetched; between sectors they are fetched as before. The price: a character arriving on the SE's
+   serial port while a sector is written (12 ms) or a track formatted (0.2 s) is seen only afterwards, and the
+   SCC's own three-byte buffer holds what came meanwhile. Built and the host test run (19 checks); not run in the
+   MAME SE. Floppy test 7.
+

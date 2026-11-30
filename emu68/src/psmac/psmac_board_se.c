@@ -1159,12 +1159,6 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
     iwm_last_t = t1;
     if ((iwm_lines & 0xd0) == 0x90) {            // Q7 and the motor, Q6 low: the handshake register
         iwm_w_poll_done(r, t0);
-        if (iwm_nowait && !(r & 0x80) && via_pa_t && t1 - via_pa_t >= asc_hz() / 1000) {
-            // the buffer is full, a byte's time to spare: port A's fresh value fetched now, not in front of a poll
-            // that has a byte to hand over (docs/08 item 157)
-            psmac_wire_read_nowait(SE_VIA + (15u << 9), 1, &via_pa_raw);
-            via_pa_t = t1;
-        }
     }
     if (iwm_mode_mac != 0xff && (iwm_lines & 0xc0) == 0x40 && (r & 0x1f) == iwm_mode_wire) r = (r & 0xe0) | iwm_mode_mac;   /* the status register: the ROM's mode */
     trace("IWM", 0, addr, se, size, r);
@@ -1192,10 +1186,6 @@ static uint32_t iwm_access(uint32_t addr, uint32_t reg, uint32_t se, int size, i
             }
             iwm_k_clear();
             iwm_k_rd_last = t1;
-        } else if (iwm_nowait && via_pa_t && t1 - via_pa_t >= asc_hz() / 1000) {
-            // no nibble yet: port A's fresh value fetched now, while the next one comes in (docs/08 item 157)
-            psmac_wire_read_nowait(SE_VIA + (15u << 9), 1, &via_pa_raw);
-            via_pa_t = t1;
         }
     }
     if (t1 - dskerr_t >= asc_hz() / 1000) {      // the driver's DskErr ($142), looked at once a millisecond
@@ -1393,14 +1383,18 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
         if (reg == 15 && !adb && via15_local()) {
             // Every Sony loop reads port A: the track writer for the SCC's W/REQ (bit 7), the read loops and the delay
             // routine as a read and a write-back. While the floppy is in use it gets the last raw value through the
-            // same fix-ups, fetched again without waiting at most once a millisecond where a byte's time is to spare
-            // (iwm_access), and the wire's when none is under 2 ms old (docs/08 items 157)
+            // same fix-ups. Inside a sector or a track (a byte written or a nibble read in the last 100 us) the value
+            // is used whatever its age and nothing is fetched: on the owner's SE the two late bytes of a format's
+            // track, each of which ended it with an underrun, were the two that met the once-a-millisecond fetch
+            // (docs/08 item 158). Between sectors it is fetched again without waiting when a millisecond old, and
+            // read on the wire when two.
             uint64_t now = asc_now();
-            if (via_pa_t && now - via_pa_t < asc_hz() / 500) {
+            int mid = psmac_se_iwm_stream(now);
+            if (via_pa_t && (mid || now - via_pa_t < asc_hz() / 500)) {
                 r = via_read_fix(reg, via_pa_raw);
                 via_pa_cached++;
                 iwm_k_local = 1;
-                if (now - via_pa_t >= asc_hz() * 3 / 2000) {   // no spare moment came: fetch it here
+                if (!mid && now - via_pa_t >= asc_hz() / 1000) {
                     psmac_wire_read_nowait(se, 1, &via_pa_raw);
                     via_pa_t = now;
                 }
@@ -1452,11 +1446,12 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
             int k = (int)(ch >> 1);
             uint64_t now = asc_now();
             scc_ptr3_held[k] = 0;
-            if (iwm_nowait && psmac_se_floppy_busy() && scc_rr3_t[k] && now - scc_rr3_t[k] < asc_hz() / 200) {
+            int mid = psmac_se_iwm_stream(now);  // inside a sector: the last value, and nothing fetched (item 158)
+            if (iwm_nowait && psmac_se_floppy_busy() && scc_rr3_t[k] && (mid || now - scc_rr3_t[k] < asc_hz() / 200)) {
                 r = scc_rr3[k];
                 scc_rr3_cached++;
                 iwm_k_local = 1;
-                if (now - scc_rr3_t[k] >= asc_hz() / 1000) {
+                if (!mid && now - scc_rr3_t[k] >= asc_hz() / 1000) {
                     psmac_wire_write_nowait(0xBFFFF9u + ch, 1, 3);
                     psmac_wire_read_nowait(0x9FFFF8u + ch, 1, &scc_rr3[k]);
                     scc_rr3_t[k] = now;
@@ -1485,11 +1480,12 @@ static int se_access_one(uint32_t addr, int size, int write, uint32_t data, uint
                goes out without being waited for at most once a millisecond (docs/08 items 156, 157). */
             uint64_t now = asc_now();
             int k = ch >> 1;
-            if (scc_ctl_t[k] && now - scc_ctl_t[k] < asc_hz() / 200) {
+            int mid = psmac_se_iwm_stream(now);  // inside a sector: the last value, and nothing fetched (item 158)
+            if (scc_ctl_t[k] && (mid || now - scc_ctl_t[k] < asc_hz() / 200)) {
                 r = scc_ctl[k];
                 scc_cached++;
                 iwm_k_local = 1;
-                if (now - scc_ctl_t[k] >= asc_hz() / 1000) {   // a fresh one once a millisecond at most: the wire is the IWM's
+                if (!mid && now - scc_ctl_t[k] >= asc_hz() / 1000) {   // a fresh one once a millisecond at most, between sectors
                     psmac_wire_read_nowait(0x9FFFF8u + ch, 1, &scc_ctl[k]);
                     scc_ctl_t[k] = now;
                 }
