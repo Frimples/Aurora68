@@ -549,13 +549,29 @@ def binhex_decode(text):
     return macbinary_make(name, ftype, creator, flags, data, rsrc), name
 
 
+def basilisk_forks(local):
+    """the resource fork and Finder info that Basilisk II's and SheepShaver's shared folders keep beside a file, in
+    .rsrc/NAME and .finf/NAME: the form Retro68 writes NAME.APPL in (the code of a 68k program is in its resource
+    fork, so the data fork alone does not start)"""
+    d, n = os.path.dirname(local), os.path.basename(local)
+    rp, fp = os.path.join(d, '.rsrc', n), os.path.join(d, '.finf', n)
+    if not os.path.isfile(rp) and not os.path.isfile(fp):
+        return None
+    rsrc = open(rp, 'rb').read() if os.path.isfile(rp) else b''
+    finfo = open(fp, 'rb').read(16) if os.path.isfile(fp) else b''
+    return rsrc, finfo
+
+
 def native_forks(local):
     """a file's own resource fork and Finder info (type, creator, flags) as MacBinary II bytes, or None when it has
     neither: an AppleDouble ._ file beside it (unar off macOS, copies from a Mac on FAT disks), or on macOS the file
     system's own (what unar writes there when it unpacks a .sit)"""
     ad = appledouble_forks(os.path.join(os.path.dirname(local), '._' + os.path.basename(local)))
+    bk = basilisk_forks(local)
     if ad is not None:
         rsrc, finfo = ad
+    elif bk is not None:
+        rsrc, finfo = bk
     elif sys.platform == 'darwin':
         rsrc, finfo = native_mac_forks(local)
     else:
