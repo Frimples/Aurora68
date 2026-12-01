@@ -170,3 +170,7 @@ mac/build/FontWidth.bin
 mac/build/fontwidth.bin.raw
 mac/build/DisposeTest.bin
 mac/build/disptest.bin.raw
+# the Aurora68 Mouse control panel's intermediates (mac/mousecp); the control panel itself is committed
+mac/build/mc/
+mac/build/mousecp.elf
+mac/build/mousecp_traps.txt
