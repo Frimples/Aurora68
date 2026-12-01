@@ -119,9 +119,24 @@ static int depth;                                /* stack[depth - 1] is shown */
 #define THUMB_RB 4
 #define THUMB_BYTES (THUMB_RB * THUMB)
 static unsigned char *thumbs, thumb_state[MAX_ROWS];      /* 0 not asked, 1 asked, 2 there, 3 none */
+/* the albums' covers in colour (1.9, 1 December 2026: the owner, "why is the album art not in 32bit colour"): on a screen
+   of 16 bits or more the covers come from the server as 0RGB, 32 bits a pixel, and are drawn as they are. A list's 200
+   rows at 4 KB each would be 800 KB, so the colour ones are kept in CSLOTS places (the rows in view, and those seen
+   last); a row whose place is taken again is asked for again when it comes into view. A server older than this answers
+   in one bit, and then the list keeps its one-bit covers (srv_no32) */
+#define CSLOTS 32
+#define CTHUMB_BYTES (THUMB * THUMB * 4)
+static unsigned char *cthumbs;                   /* CSLOTS colour covers, made the first time a list is on a deep screen */
+static short cslot_row[CSLOTS];                  /* the row in each place, -1 none */
+static unsigned long cslot_t[CSLOTS];            /* when it was last drawn */
+static signed char thumb_slot[MAX_ROWS];         /* the row's place, -1: its cover (if any) is the one-bit one */
+static int thumb_asked_depth;                    /* the depth the covers being fetched were asked at */
+static int srv_no32;                             /* the server answered one bit when asked for 32 */
 
 #define ART 64                                   /* the large cover: 64 x 64 */
-struct art { char album[9]; int depth, state, rb, size; unsigned char *bits; };  /* state: 0 none, 1 asked, 2 there, 3 none there */
+struct art { char album[9]; int depth, asked, state, rb, size; unsigned char *bits; };  /* state: 0 none, 1 asked, 2 there, 3 none there;
+                                                                                    depth as it came, asked as it was asked for */
+#define ART_MAXDEPTH 4                           /* bytes a pixel at most: 32 bits (1.9), so the buffers are 4 x size x size */
 /* the album's cover above its tracks, Now Playing's, and the bar's: a cover of its own at 32 x 32, because a
    dithered 64 x 64 one halved by CopyBits keeps every other pixel of a regular pattern and comes out solid */
 static struct art view_art, now_art, bar_art;
@@ -251,9 +266,10 @@ void lib_init(int c)
 	thumbs = mac_newptr(THUMB_BYTES * MAX_ROWS);
 	qitems = mac_newptr(sizeof(struct qitem) * MAX_Q);
 	a68q_init(&Q, qitems, sizeof(struct qitem), qitems ? MAX_Q : 0);
-	view_art.bits = mac_newptr(ART * ART); view_art.size = ART;
-	now_art.bits = mac_newptr(ART * ART); now_art.size = ART;
-	bar_art.bits = mac_newptr(THUMB * THUMB); bar_art.size = THUMB;
+	view_art.bits = mac_newptr(ART * ART * ART_MAXDEPTH); view_art.size = ART;
+	now_art.bits = mac_newptr(ART * ART * ART_MAXDEPTH); now_art.size = ART;
+	bar_art.bits = mac_newptr(THUMB * THUMB * ART_MAXDEPTH); bar_art.size = THUMB;
+	{ int k; for (k = 0; k < CSLOTS; k++) cslot_row[k] = -1; memset(thumb_slot, -1, sizeof thumb_slot); }
 	if (colour) clut8 = (void *)GetCTable(8);
 	fetch_init();
 	depth = 1;
@@ -265,7 +281,8 @@ int lib_have_server(void) { return srv_host[0] != 0; }
 int lib_shuffle(void) { return shuffle; }
 int lib_repeat(void) { return Q.repeat; }
 
-/* a screen's depth where a rectangle of the window is: 8 or more on a colour screen asks for colour covers */
+/* a screen's depth where a rectangle of the window is, as the depth to ask covers at: 1, 8 (the System's 256 colours) or,
+   from 16 bits a pixel, 32 (direct colour, 1.9) */
 static int depth_at(void *w, const Rect *local)
 {
 	void *port;
@@ -280,7 +297,8 @@ static int depth_at(void *w, const Rect *local)
 	if (!gd || !*gd) return 1;
 	void **pm = *(void ***)((char *)*gd + 22);      /* gdPMap */
 	if (!pm || !*pm) return 1;
-	return *(short *)((char *)*pm + 32) >= 8 ? 8 : 1;   /* pixelSize */
+	short ps = *(short *)((char *)*pm + 32);         /* pixelSize */
+	return ps >= 16 ? 32 : ps >= 8 ? 8 : 1;
 }
 
 /* ---- the server's address ------------------------------------------------------------------------- */
@@ -511,6 +529,8 @@ static void view_changed(void)
 	a68_list_init(&list, rows, list.max, CUR->kind);
 	list.from = CUR->from;
 	memset(thumb_state, 0, sizeof thumb_state);
+	memset(thumb_slot, -1, sizeof thumb_slot);
+	{ int k; for (k = 0; k < CSLOTS; k++) cslot_row[k] = -1; }
 	want_list = 1;
 	links_off = 0;
 	if (job == J_LIST || job == J_THUMBS || job == J_VIEWART) { fetch_cancel(); job = J_NONE; }
@@ -571,6 +591,9 @@ static void columns(const Rect *lr, struct cols *c)
 	else if (alb) c->album = (short)(x0 + w * 62 / 100);
 }
 static int visible(void) { Rect r = list_rect(); int n = (r.bottom - r.top) / row_h(); return n < 1 ? 1 : n; }
+/* the rows in view, by index into rows[] (the colour covers' places: take_slot) */
+static int vis_first(void) { int f = CUR->top - has_prev() - vline(); return f < 0 ? 0 : f; }
+static int vis_last(void) { return vis_first() + visible(); }
 static int tracking;                             /* the scroll bar's arrows or page areas held (1.8) */
 static void fix_scroll(void)
 {
@@ -668,25 +691,58 @@ static void got_art(struct art *a)
 {
 	long v[4], at, n = a->size;                  /* W, H, depth, rowBytes */
 	if (fetch.status != 200 || !a68_art(fetch.body, fetch.len, "A68ART", v, 4, &at) || v[0] != n || v[1] != n ||
-	    fetch.len - at < v[3] * n || v[3] * n > n * n) { a->state = 3; return; }
+	    fetch.len - at < v[3] * n || v[3] * n > n * n * ART_MAXDEPTH || (v[2] != 1 && v[2] != 8 && v[2] != 32)) { a->state = 3; return; }
 	a->depth = (int)v[2]; a->rb = (int)v[3];
 	memcpy(a->bits, fetch.body + at, (unsigned long)(v[3] * n));
 	a->state = 2;
+}
+/* a colour cover's place for row r: a free one, else the one drawn longest ago whose row is out of view (its row is
+   asked for again when it comes into view) */
+static int vis_first(void), vis_last(void);
+static int take_slot(int r)
+{
+	int k, best = -1;
+	if (thumb_slot[r] >= 0) return thumb_slot[r];
+	for (k = 0; k < CSLOTS; k++) {
+		int o = cslot_row[k];
+		if (o < 0) { best = k; break; }
+		if (o >= vis_first() && o <= vis_last()) continue;
+		if (best < 0 || cslot_t[k] < cslot_t[best]) best = k;
+	}
+	if (best < 0) best = 0;
+	if (cslot_row[best] >= 0) { thumb_state[cslot_row[best]] = 0; thumb_slot[cslot_row[best]] = -1; }
+	cslot_row[best] = (short)r;
+	cslot_t[best] = LM_TICKS;
+	thumb_slot[r] = (signed char)best;
+	return best;
 }
 static void got_thumbs(void)
 {
 	long v[5], at;                               /* N, W, H, depth, rowBytes */
 	int i;
-	if (fetch.status != 200 || !a68_art(fetch.body, fetch.len, "A68ARTS", v, 5, &at) || v[1] != THUMB || v[4] != THUMB_RB) {
+	int deep;
+	long each;
+	if (fetch.status != 200 || !a68_art(fetch.body, fetch.len, "A68ARTS", v, 5, &at) || v[1] != THUMB ||
+	    !((v[3] == 1 && v[4] == THUMB_RB) || (v[3] == 32 && v[4] == THUMB * 4 && cthumbs))) {
 		for (i = 0; i < nthumb; i++) thumb_state[thumb_rows[i]] = 3;
 		return;
 	}
+	deep = v[3] == 32;
+	if (thumb_asked_depth == 32 && !deep) srv_no32 = 1;   /* an older server: one-bit covers from now on */
+	each = deep ? CTHUMB_BYTES : THUMB_BYTES;
 	for (i = 0; i < nthumb && i < v[0]; i++) {
-		long o = at + (long)i * (1 + THUMB_BYTES);
+		long o = at + (long)i * (1 + each);
 		int r = thumb_rows[i];
-		if (o + 1 + THUMB_BYTES > fetch.len || !same_id(rows[r].id, thumb_ids[i])) continue;
-		if (fetch.body[o]) { memcpy(thumbs + r * THUMB_BYTES, fetch.body + o + 1, THUMB_BYTES); thumb_state[r] = 2; }
-		else thumb_state[r] = 3;
+		if (o + 1 + each > fetch.len || !same_id(rows[r].id, thumb_ids[i])) continue;
+		if (!fetch.body[o]) { thumb_state[r] = 3; continue; }
+		if (deep) {
+			int k = take_slot(r);
+			memcpy(cthumbs + (long)k * CTHUMB_BYTES, fetch.body + o + 1, CTHUMB_BYTES);
+		} else {
+			memcpy(thumbs + r * THUMB_BYTES, fetch.body + o + 1, THUMB_BYTES);
+			thumb_slot[r] = -1;
+		}
+		thumb_state[r] = 2;
 	}
 }
 
@@ -1092,8 +1148,9 @@ static void next_job(void)
 	else if (CUR->kind == V_TRACKS && lw && !view_art.state) {
 		copy(view_art.album, CUR->id, 9);
 		Rect vr = { HEAD_H + 6, 10, HEAD_H + 6 + ART, 10 + ART };
-		if (now_art.state == 2 && same_id(now_art.album, view_art.album) && now_art.depth == depth_at(lw, &vr)) {   /* the same cover: no need to ask */
-			memcpy(view_art.bits, now_art.bits, ART * ART); view_art.depth = now_art.depth; view_art.rb = now_art.rb; view_art.state = 2;
+		if (now_art.state == 2 && same_id(now_art.album, view_art.album) && now_art.asked == depth_at(lw, &vr)) {   /* the same cover: no need to ask */
+			memcpy(view_art.bits, now_art.bits, (unsigned long)now_art.rb * ART); view_art.depth = now_art.depth; view_art.rb = now_art.rb;
+			view_art.asked = now_art.asked; view_art.state = 2;
 			SetPort(lw); InvalRect(PORT_RECT(lw));
 			return;
 		}
@@ -1104,9 +1161,9 @@ static void next_job(void)
 		   by side differ); a window moved to the other screen asks again (lib_draw_now, draw_album_head) */
 		Rect pr = { 5, 9, 5 + ART, 9 + ART }, vr = { HEAD_H + 6, 10, HEAD_H + 6 + ART, 10 + ART };
 		Rect br = { (short)(LH - 36), 8, (short)(LH - 4), 40 };
-		a->depth = a == &now_art ? depth_at(pwin ? pwin : lw, &pr) : depth_at(lw, a == &bar_art ? &br : &vr);
+		a->depth = a->asked = a == &now_art ? depth_at(pwin ? pwin : lw, &pr) : depth_at(lw, a == &bar_art ? &br : &vr);
 		a->state = 1;
-		a68_path_art(&cl, a->album, a->size, a->depth, path, sizeof path);
+		a68_path_art(&cl, a->album, a->size, a->asked, path, sizeof path);
 		start_job(a == &now_art ? J_NOWART : a == &bar_art ? J_BARART : J_VIEWART, path);
 		return;
 	}
@@ -1122,7 +1179,17 @@ static void next_job(void)
 				thumb_rows[nthumb++] = i;
 				thumb_state[i] = 1;
 			}
-		if (nthumb) { a68_path_arts(&cl, ids, nthumb, THUMB, path, sizeof path); start_job(J_THUMBS, path); return; }
+		if (nthumb) {
+			Rect lr = list_rect();
+			thumb_asked_depth = 1;
+			if (depth_at(lw, &lr) == 32 && !srv_no32) {
+				if (!cthumbs) cthumbs = mac_newptr((long)CSLOTS * CTHUMB_BYTES);   /* no room: one-bit covers */
+				if (cthumbs) thumb_asked_depth = 32;
+			}
+			a68_path_arts(&cl, ids, nthumb, THUMB, thumb_asked_depth, path, sizeof path);
+			start_job(J_THUMBS, path);
+			return;
+		}
 	}
 	if (dv_want(&dev, secs_now()) == DV_COMMANDS) {   /* nothing else to do: wait for a command */
 		dv_path(&dev, DV_COMMANDS, path, sizeof path);
@@ -1360,6 +1427,10 @@ static void draw_bits(void *w, const unsigned char *bits, int bdepth, int rb, sh
 	if (bdepth == 8 && clut8) {
 		struct pixmap pm = { (void *)bits, (short)(rb | 0x8000), { 0, 0, size, size }, 0, 0, 0, 72L << 16, 72L << 16, 0, 8, 1, 8, 0, clut8, 0 };
 		CopyBits(&pm, (char *)w + 2, &src, &dst, 0, 0);
+	} else if (bdepth == 32 && clut8) {          /* 1.9: direct colour, 0RGB (pixelType RGBDirect, three 8-bit components;
+		                                            the table is not used by a direct PixMap but must be a handle) */
+		struct pixmap pm = { (void *)bits, (short)(rb | 0x8000), { 0, 0, size, size }, 0, 0, 0, 72L << 16, 72L << 16, 16, 32, 3, 8, 0, clut8, 0 };
+		CopyBits(&pm, (char *)w + 2, &src, &dst, 0, 0);
 	} else {
 		struct { const void *base; short rb; Rect bounds; } bm = { bits, (short)rb, { 0, 0, size, size } };
 		CopyBits(&bm, (char *)w + 2, &src, &dst, 0, 0);
@@ -1436,7 +1507,16 @@ static void draw_line(int li, Rect *lr)
 		MoveTo(30, (short)(y + 12));
 		DrawText(i == -1 ? "Previous page\xC9" : "Next page\xC9", 0, i == -1 ? 14 : 10);
 	} else if (rows[i].kind == 'L' && CUR->kind == V_ALBUMS) {
-		if (thumb_state[i] == 2) draw_bits(lw, thumbs + i * THUMB_BYTES, 1, THUMB_RB, THUMB, 8, (short)(y + 2));
+		if (thumb_state[i] == 2 && thumb_slot[i] >= 0 && cthumbs) {   /* 1.9: in colour */
+			draw_bits(lw, cthumbs + (long)thumb_slot[i] * CTHUMB_BYTES, 32, THUMB * 4, THUMB, 8, (short)(y + 2));
+			cslot_t[(int)thumb_slot[i]] = LM_TICKS;
+		} else if (thumb_state[i] == 2) {
+			draw_bits(lw, thumbs + i * THUMB_BYTES, 1, THUMB_RB, THUMB, 8, (short)(y + 2));
+			{   /* a one-bit cover on a deep screen (the window moved there): asked again in colour */
+				Rect lr = list_rect();
+				if (!srv_no32 && colour && depth_at(lw, &lr) == 32) thumb_state[i] = 0;
+			}
+		}
 		else draw_cover(lw, 0, THUMB, 8, (short)(y + 2));
 		if (thumb_state[i] == 2) { Rect f = { (short)(y + 1), 7, (short)(y + 3 + THUMB), 9 + THUMB }; FrameRect(&f); }
 		TextFace(1);
@@ -1518,7 +1598,12 @@ static void draw_line(int li, Rect *lr)
 		if (film) draw_film(lw, (short)(lr->right - 8 - rw - FILM_W - 1), (short)(y + 11));
 		draw_right(right, (short)(lr->right - 8), (short)(y + 12));
 	}
-	if (li == CUR->sel && active) InvertRect(&r);
+	if (li == CUR->sel && active) {
+		InvertRect(&r);
+		/* a colour cover drawn again over the highlight: inverted, its colours were their opposites (1.9) */
+		if (i >= 0 && rows[i].kind == 'L' && CUR->kind == V_ALBUMS && thumb_state[i] == 2 && thumb_slot[i] >= 0 && cthumbs)
+			draw_bits(lw, cthumbs + (long)thumb_slot[i] * CTHUMB_BYTES, 32, THUMB * 4, THUMB, 8, (short)(y + 2));
+	}
 }
 static void draw_list(void)
 {
@@ -1564,7 +1649,7 @@ static void draw_album_head(void)
 	int i;
 	EraseRect(&r);
 	Rect vr = { HEAD_H + 6, 10, HEAD_H + 6 + ART, 10 + ART };
-	if (view_art.state == 2 && view_art.depth != depth_at(lw, &vr)) view_art.state = 0;   /* moved to another screen */
+	if (view_art.state == 2 && view_art.asked != depth_at(lw, &vr)) view_art.state = 0;   /* moved to another screen */
 	draw_cover(lw, &view_art, ART, 10, HEAD_H + 6);
 	TextFont(0); TextSize(12); TextFace(0);
 	MoveTo(86, HEAD_H + 22);
@@ -1945,7 +2030,7 @@ void lib_draw_now(void *win, short W, short H)
 	SetPort(win);
 	EraseRect(&r);
 	struct qitem *q = Q.cur >= 0 && Q.cur < Q.n ? qat(Q.cur) : 0;
-	if (now_art.state == 2 && now_art.depth != depth_at(win, &cr)) now_art.state = 0;   /* moved to another screen */
+	if (now_art.state == 2 && now_art.asked != depth_at(win, &cr)) now_art.state = 0;   /* moved to another screen */
 	draw_cover(win, q && same_id(now_art.album, q->album) ? &now_art : 0, ART, 9, 5);
 	TextFont(0); TextSize(12); TextFace(0);
 	MoveTo(84, 18);

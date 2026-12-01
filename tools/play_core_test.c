@@ -369,6 +369,12 @@ static void proto_units(void)
 		check(a68_path_tracks(&cl, "", "9f9f9f9f", 0, 250, p, sizeof p) && !strcmp(p, "/mac/tracks?artist=9f9f9f9f&count=250"), "an artist's tracks");
 		check(a68_path_search(&cl, "cr\x8Fme", 0, 200, p, sizeof p) && !strcmp(p, "/mac/search?q=cr%8Fme&count=200"), "a search in Mac Roman");
 		check(a68_path_art(&cl, "a1", 64, 8, p, sizeof p) && !strcmp(p, "/mac/art?w=64&h=64&album=a1&depth=8"), "a cover");
+		check(a68_path_art(&cl, "a1", 64, 32, p, sizeof p) && !strcmp(p, "/mac/art?w=64&h=64&album=a1&depth=32"), "a cover in direct colour");
+		{
+			const char *ids[2] = { "a1", "a2" };
+			check(a68_path_arts(&cl, ids, 2, 32, 1, p, sizeof p) && !strcmp(p, "/mac/arts?w=32&h=32&albums=a1,a2"), "covers, one bit");
+			check(a68_path_arts(&cl, ids, 2, 32, 32, p, sizeof p) && !strcmp(p, "/mac/arts?w=32&h=32&depth=32&albums=a1,a2"), "covers, 32 bits");
+		}
 		check(a68_path_albums(&mac, 0, 0, 500, p, sizeof p) && !strcmp(p, "/mac/albums?count=500&enc=utf8&full=1"), "every album, UTF-8, full");
 		check(a68_path_command(&mac, "live", A68_ACT_PLAY, "f:Caf\xC3\xA9", 1, -1, -1, -1, -1, p, sizeof p) &&
 		      !strcmp(p, "/mac/command?to=live&action=play&what=f%3ACaf%C3%A9&shuffle=1&enc=utf8&full=1"), "a command to Live");

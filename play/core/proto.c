@@ -387,16 +387,18 @@ int a68_path_art(const struct a68_client *c, const char *album, int size, int de
 	arg_n(&b, "w", (unsigned long)size);
 	arg_n(&b, "h", (unsigned long)size);
 	arg_s(&b, "album", album);
-	arg_n(&b, "depth", depth == 8 ? 8 : 1);
+	arg_n(&b, "depth", depth == 32 ? 32 : depth == 8 ? 8 : 1);   /* 32: 0RGB, servers of 1 December 2026 on (older: 1) */
 	return pb_end(&b, c);
 }
-int a68_path_arts(const struct a68_client *c, const char *const *ids, int n, int size, char *out, long max)
+int a68_path_arts(const struct a68_client *c, const char *const *ids, int n, int size, int depth, char *out, long max)
 {
 	struct pb b;
 	int i;
 	pb_begin(&b, out, max, "/mac/arts");
 	arg_n(&b, "w", (unsigned long)size);
 	arg_n(&b, "h", (unsigned long)size);
+	if (depth > 1)
+		arg_n(&b, "depth", depth == 32 ? 32 : 8);
 	arg(&b, "albums");
 	for (i = 0; i < n; i++) {                        /* the ids as they are, a comma between (the server splits at it) */
 		if (i && b.p < b.end) *b.p++ = ',';

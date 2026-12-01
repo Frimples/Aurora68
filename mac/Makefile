@@ -404,7 +404,7 @@ $(B)/piplay.elf: $(PP_OBJ) c/app.ld
 # documents, its preferences and '****', icons: tools/mac/mkicons.py): files dropped on its icon reach it
 # as the application's files (AppParmHandle)
 $(B)/Aurora68-Play.bin: $(B)/piplay.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
-	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Play" --creator PIPY --size 640 --icons play --version 1.9 -o $@
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Play" --creator PIPY --size 896 --icons play --version 1.9 -o $@
 
 # ---- the menu bar's extras, the clock, the WiFi and Bluetooth menus: an INIT in C (mac/wifimenu, tools/mac/elf2init.py).
 # "Aurora68 Menu Extras" since the clock came on 23 November 2026, "Aurora68 Wi-Fi & Bluetooth" before (the extension

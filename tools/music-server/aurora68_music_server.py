@@ -1982,7 +1982,7 @@ class Covers:
         return got
 
     def make(self, album, w, h, depth):
-        """(rowBytes, bits) or None"""
+        """(rowBytes, bits) or None; depth 1 (dithered), 8 (dithered to the Mac's 256 colours) or 32 (0RGB)"""
         if not self.lib.ffmpeg:
             return None
         src = self.source(album)
@@ -1999,6 +1999,11 @@ class Covers:
         need = w * h * (1 if depth == 1 else 3)
         if out.returncode or len(out.stdout) < need:
             return None
+        if depth == 32:                  # direct colour (1 December 2026, Play 1.9): 0, R, G, B a pixel, as a Mac's 32-bit PixMap
+            rgb = out.stdout[:need]
+            px = bytearray(w * h * 4)
+            px[1::4], px[2::4], px[3::4] = rgb[0::3], rgb[1::3], rgb[2::3]
+            return w * 4, bytes(px)
         return dither1(out.stdout[:need], w, h) if depth == 1 else dither8(out.stdout[:need], w, h)
 
 
@@ -3331,10 +3336,10 @@ def make_handler(lib, name, max_listeners, kbps, live, prefer, getter=None):
                 try:
                     w = max(MAC_ART_MIN, min(MAC_ART_MAX, int(q.get('w', 64))))
                     h = max(MAC_ART_MIN, min(MAC_ART_MAX, int(q.get('h', w))))
-                    depth = 8 if q.get('depth') == '8' else 1
+                    depth = {'8': 8, '32': 32}.get(q.get('depth'), 1)
                 except ValueError:
                     return self.mac_error(400, 'w, h: numbers')
-                rb = ((w + 15) // 16) * 2 if depth == 1 else w + (w & 1)
+                rb = ((w + 15) // 16) * 2 if depth == 1 else w * 4 if depth == 32 else w + (w & 1)
                 if what == 'art':
                     a = cat.albums.get(q.get('album', ''))
                     got = covers.get(q['album'], a, w, h, depth) if a else None

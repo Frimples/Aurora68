@@ -22,7 +22,9 @@
   Library's selection again; the volume slider is the Mac's own volume (the Sound control panel's and the keyboard's
   volume keys); a keyboard's Play/Pause, Next, Previous and Stop keys work without any mapping; and Controls >
   Equaliser... (Command-E): ten bands and a preamp done on the Pi, with the curve, live level meters and 22 presets,
-  kept with Play's settings. Mac programs and kernel (the equaliser needs this kernel8.img).
+  kept with Play's settings; album covers in full colour on a screen of thousands or millions of colours (the
+  Library's list too), which needs the music server from this release. Mac programs, kernel (the equaliser needs this
+  kernel8.img) and the music server.
 - **Aurora68 Sound in the Sound control panel.** "Aurora68 Sound Card" is listed in Sound Out next to Built-in, so it
   can be chosen again after choosing Built-in. Mac programs.
 - **Media and volume keys change the Mac's volume** (the Sound control panel's level, so the panel, Play and the keys

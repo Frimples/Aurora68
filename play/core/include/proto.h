@@ -140,8 +140,9 @@ int a68_path_albums(const struct a68_client *c, const char *artist, long from, l
 int a68_path_tracks(const struct a68_client *c, const char *album, const char *artist, long from, long count, char *out, long max);
 int a68_path_search(const struct a68_client *c, const char *words, long from, long count, char *out, long max);
 int a68_path_art(const struct a68_client *c, const char *album, int size, int depth, char *out, long max);
-/* the one-bit covers of n albums at once (the albums in view): /mac/arts?w=S&h=S&albums=ID,ID,... */
-int a68_path_arts(const struct a68_client *c, const char *const *ids, int n, int size, char *out, long max);
+/* the covers of n albums at once (the albums in view): /mac/arts?w=S&h=S[&depth=8|32]&albums=ID,ID,...; depth 1 one
+   bit, 8 the Mac's 256 colours, 32 0RGB (servers of 1 December 2026 on; an older one answers in one bit) */
+int a68_path_arts(const struct a68_client *c, const char *const *ids, int n, int size, int depth, char *out, long max);
 int a68_path_radio(const struct a68_client *c, char *out, long max);
 int a68_path_devices(const struct a68_client *c, char *out, long max);
 int a68_path_now(const struct a68_client *c, char *out, long max);

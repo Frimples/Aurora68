@@ -1377,6 +1377,22 @@ alice_keyboard_set`) whatever Aurora68 Keyboard maps, and Play reads them at eve
 behind: play/pause, next, previous, stop. A key pressed before Play started is not taken. No mapping is needed; the
 Keyboard panel can still give the same actions to other keys (its Play/Pause, Next, Previous and Stop choices).
 
+*Covers in colour* (the owner, the same day: "why is the album art not in 32bit colour"). Until now Play asked the
+music server for one-bit covers, or on a screen of 8 bits or more for covers dithered to the System's 256 colours, and the
+Library's small covers were one-bit always: on the owner's HDMI screen in millions of colours the art was dithered and
+the list black and white. Now, where a cover is drawn on a screen of 16 bits or more (`depth_at`, the screen under that
+part of the window), Play asks for `depth=32` and the server sends the picture as it is scaled, 0RGB, four bytes a pixel
+(`Covers.make`, no dithering), which Play draws with a direct-colour PixMap (pixelType RGBDirect, 32 bits, three 8-bit
+components). The large covers (the album's heading, Now Playing, the bar) have buffers for 32 bits; the list's small ones
+are kept in colour in 32 places of 4 KB (`take_slot`: the rows in view first, the oldest out of view given up and asked
+for again when it comes back), since 200 rows in colour would be 800 KB, and the partition is 896 KB (640 before). A
+selected row's cover is drawn again over its highlight, so its colours are not inverted. On the SE's screen and on 8-bit
+screens nothing changes. A server older than this answers `depth=32` in one bit; Play then keeps one-bit covers in the
+list (`srv_no32`) and asks for them by what it asked, not by what came, so it does not ask again and again. Seen in the
+testbed (the solo board's screen set to Millions in Monitors, a test cover made by ffmpeg's `testsrc2`): the list, the
+album's heading, the bar and the player window in full colour, the selected row's cover the right way round; the Equaliser
+in colour there too. `tools/play_core_test.c` checks the requests (191 checks).
+
 ### The equaliser (Aurora68 Play 1.9, 1 December 2026)
 Controls > Equaliser... (Command-E) opens a window with eleven sliders: a preamp and ten bands an octave apart, 32 Hz
 to 16 kHz, each from -12 to +12 dB in half decibels. Behind the sliders the curve through the bands is drawn, beside
