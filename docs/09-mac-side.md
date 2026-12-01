@@ -1593,6 +1593,33 @@ SE. The NewIntuition notes' other items do not carry over the same way: a presse
 sub-menu triangle belong to the Control and Menu Managers, a later Mac-side extension if wanted; a settings window on the
 Mac: the Aurora68 Mouse control panel, below.
 
+### The keyboard: media keys, a key map and Aurora68 Keyboard (1 December 2026)
+*Media keys.* A Bluetooth keyboard's volume, mute and play keys (and a knob such as the Keychron's) come in a HID
+Consumer Control report, which the host now reads beside the keyboard report (`kb_parse` and `con_decode` in
+`bt/btle.c`: an array of usages, or one-bit variables with their usages; `tools/bt_test.c` checks both shapes). Each
+press and release goes to `psmac_consumer_key` (`alice_psmac.c`). Volume Up, Volume Down and Mute (the Consumer page's
+$E9, $EA, $E2, and the keyboard page's $80, $81, $7F) change the Pi's own output by default: 16 steps on a square law
+and mute, HDMI and the jack only (`psmac_audio_master_set`, `psmac_audio.c`); the SE's speaker keeps the Mac's volume.
+
+*The map* (`kbd_map`, `alice_psmac.c`; `struct alice_keyboard_set` at window + $51A00, `alice_psmac.h`). Up to 16
+entries from a HID page and usage to a target: nothing, a HID key with modifiers added (so Print Screen can be
+Command-Shift-3, or Caps Lock a Control key: a target of modifiers alone), a Mac virtual key code sent as
+`ALICE_IN_MACKEY` (Power $7F, Help $72, Clear $47, F13-F15), or an action (volume up, down, mute). A key mapped to a
+plain key repeats as that key; a combination does not. Option and Command can be swapped for a keyboard with a Mac
+layout (the flag behind `mac.altcmd=1`). The kernel keeps the map in `aurora68-keyboard.txt` on the card (`swap=0
+map=00070048:0200007f`, hex) and applies a change from the panel at once. Every key from a keyboard on the Pi is
+recorded before the map (`kbd_record`: its page and usage, down or up, its source, the modifiers held; a modifier key
+alone as its usage $E0-$E7) for the panel's tester and its capture.
+
+*Aurora68 Keyboard* (`mac/kbdcp/kbdcp.c`, a `cdev` with `mac/mousecp/entry.s`; `elf2cdev.py --panel keyboard`). Three
+pages behind a tab bar, drawn and hit-tested in two user items: Key Tester (an Apple Extended Keyboard II drawn small,
+each key inverted while the Mac's KeyMap holds it, so the SE's own keyboard shows too; the last key from the Pi by name,
+source and HID code and what it does now; a meter of the Pi's volume), Key Map (the list; Add asks for the key, then
+offers another key or combination, Vol +, Vol -, Mute, Power, Help, Clear, F13-F15 or nothing; Remove; Defaults; Swap
+Option and Command), Mac Keys (each special Mac key and the PC key that gives it, a row lit while held). Checked in
+QEMU: the three pages draw, the tabs switch, Add enters its capture; QEMU has no keyboard on the Pi, so the capture,
+the choices and the kernel's map are not yet tried with a key pressed.
+
 **The scroll wheel (1 December 2026).** System 6 and 7 have no wheel events and `.PiInput` drops `ALICE_IN_WHEEL`,
 so the kernel turns each notch into keys before the ring (`pt_mouse_extra`, `alice_psmac.c`): the up or down arrow three
 times (`mac.wheellines=`), or Page Up / Page Down (`mac.wheel=pages`), or nothing (`off`); a tilt wheel's pan the left

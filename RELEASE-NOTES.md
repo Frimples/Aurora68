@@ -10,6 +10,12 @@
   clicks, and the pointer's curve drawn live as you change them. Changes apply at once and are kept on the SD card
   (`aurora68-pointer.txt`), so they hold from the next start even with extensions off. In Extensions (to install);
   System 7 puts it into Control Panels. Mac programs and kernel.
+- **Aurora68 Keyboard, a control panel for the Pi's keyboards.** A key tester (a keyboard drawn with each key lit while
+  held), a key map (any key can become another key or a combination such as Command-Shift-3, a Mac key a PC keyboard
+  lacks such as Power or Help, or a volume key; Option and Command can be swapped), and a page of the Mac's special keys
+  and the PC keys that give them. Kept on the SD card (`aurora68-keyboard.txt`). Mac programs and kernel.
+- **Media keys.** A Bluetooth keyboard's volume keys, mute and knob change the volume of the Pi's HDMI and headphone
+  output; play and the other media keys can be mapped in Aurora68 Keyboard. Kernel.
 - **The scroll wheel scrolls.** Each notch of a Bluetooth mouse's wheel becomes three presses of the up or down arrow
   key (or Page Up / Page Down, or nothing: Aurora68 Mouse, `mac.wheel=`); a tilt wheel gives left and right. Kernel.
 - **Bluetooth keyboards connect during the WiFi's start-up** (docs/08 item 172b). While the WiFi joins and gets its

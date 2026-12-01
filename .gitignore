@@ -174,3 +174,5 @@ mac/build/disptest.bin.raw
 mac/build/mc/
 mac/build/mousecp.elf
 mac/build/mousecp_traps.txt
+mac/build/kc/
+mac/build/kbdcp.elf

@@ -105,6 +105,7 @@ struct alice_keyboard_set {
     uint32_t last_from, last_down, last_src;    /* the last key from a keyboard on the Pi, before any mapping */
     uint32_t keys;                              /* key events since the start */
     uint32_t volume;                            /* the Pi's output level 0-16, 0x100 muted (psmac_audio.c) */
+    uint32_t last_mods;                         /* the HID modifier bits held with the last key */
 };
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */

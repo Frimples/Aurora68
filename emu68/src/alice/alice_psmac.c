@@ -334,15 +334,20 @@ static uint32_t kbd_target(uint32_t from)
         return 0;
     }
 }
-static int kbd_map(uint32_t from, int down, uint32_t mods)   /* 1: done here */
+static void kbd_record(uint32_t from, int down, uint32_t mods)   /* the panel's key tester: the last key, before any map */
 {
     volatile struct alice_keyboard_set *b = kbd_blk();
     if (b) {
         b->last_from = from;
         b->last_down = (uint32_t)down;
         b->last_src = (uint32_t)in_src;
+        b->last_mods = mods;
         b->keys++;
     }
+}
+static int kbd_map(uint32_t from, int down, uint32_t mods)   /* 1: done here */
+{
+    kbd_record(from, down, mods);
     uint32_t t = kbd_target(from);
     if (!t) {
         return 0;
@@ -411,7 +416,14 @@ static void kb_apply(const uint8_t report[8])
         int was = 0; for (int j = 2; j < 8; j++) if (last[j] == report[i]) was = 1;
         if (!was) in_key(report[i], 1, report[0]);
     }
-    if (report[0] != last[0]) in_put(ALICE_IN_KEY, 0, 0, report[0]);   /* modifiers alone */
+    if (report[0] != last[0]) {
+        in_put(ALICE_IN_KEY, 0, 0, report[0]);   /* modifiers alone */
+        for (int bit = 0; bit < 8; bit++) {          /* the key tester sees a modifier key as the key it is (0xE0-0xE7) */
+            if ((report[0] ^ last[0]) >> bit & 1) {
+                kbd_record(0x000700e0u + (uint32_t)bit, report[0] >> bit & 1, report[0]);
+            }
+        }
+    }
     for (int i = 0; i < 8; i++) last[i] = report[i];
 }
 /* every source's keyboard together: the modifiers OR'd, the keys held by any (six at most, as a boot report has) */

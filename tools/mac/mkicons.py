@@ -742,6 +742,34 @@ def g_mouse(n):
     return draw
 
 
+def g_keyboard(n):
+    """a keyboard's keys, one lit: the Aurora68 Keyboard control panel (1 December 2026)"""
+    def draw(c, box):
+        x0, y0, x1, y1 = box
+        if n == 32:
+            w, h = 17, 11
+            x, y = centre(box, w, h)
+            x += 1
+            for yy in range(y, y + h):
+                c.hline(x, x + w - 1, yy, INK_W)
+            c.hline(x, x + w - 1, y, INK_K); c.hline(x, x + w - 1, y + h - 1, INK_K)
+            c.vline(x, y, y + h - 1, INK_K); c.vline(x + w - 1, y, y + h - 1, INK_K)
+            for row, (start, count) in enumerate(((2, 5), (3, 4), (2, 5))):
+                for k in range(count):
+                    kx, ky = x + start + 3 * k, y + 2 + 3 * row
+                    c.fill(kx, ky, kx + 1, ky + 1, (1, BLUE) if (row, k) == (1, 2) else INK_K)
+            c.hline(x + 5, x + 11, y + h - 2, INK_K)          # the space bar
+        else:
+            x, y = centre(box, 9, 6)
+            for yy in range(6):
+                c.hline(x, x + 8, y + yy, INK_K if yy in (0, 5) else INK_W)
+            c.vline(x, y, y + 5, INK_K); c.vline(x + 8, y, y + 5, INK_K)
+            for k in range(3):
+                c.set(x + 2 + 2 * k, y + 2, INK_K)
+            c.hline(x + 3, x + 5, y + 4, INK_K)
+    return draw
+
+
 def g_ping(n):
     """a sonar's screen: rings, the sweep and an echo"""
     def draw(c, box):
@@ -979,6 +1007,7 @@ PROGRAMS = {
     'menus':     ('Aurora68 Menu Extras', 'ext', g_menus, []),
     'agent':     ('Aurora68 Agent', 'ext', g_agent, []),
     'mouse':     ('Aurora68 Mouse', 'ext', g_mouse, []),
+    'keyboard':  ('Aurora68 Keyboard', 'ext', g_keyboard, []),
     'common':    ('Aurora68 extension', 'ext', g_common, []),
 }
 DOCS = {'doc-MPG3': 'MPG3', 'doc-AIFF': 'AIFF', 'doc-WAVE': 'WAVE', 'doc-FLAC': 'FLAC', 'doc-OggS': 'OggS', 'doc-M4A ': 'M4A ', 'doc-pref': 'pref', 'doc-MPEG': 'MPEG', 'doc-MPG ': 'MPG '}

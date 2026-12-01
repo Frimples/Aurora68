@@ -79,9 +79,10 @@ EXTENSIONS = [
     ('Aurora68-Agent.bin', 'Aurora68 Agent'),
     ('Aurora68-VideoDecoder.bin', 'Aurora68 Video Decoder'),
     ('Aurora68-Mouse.bin', 'Aurora68 Mouse'),
+    ('Aurora68-Keyboard.bin', 'Aurora68 Keyboard'),
 ]
 # control panels among them (1 December 2026): install puts these into the System Folder's Control Panels folder
-CONTROL_PANELS = {'Aurora68 Mouse'}
+CONTROL_PANELS = {'Aurora68 Mouse', 'Aurora68 Keyboard'}
 # "Aurora68 Wi-Fi & Bluetooth" is Aurora68 Menu Extras before its clock (23 November 2026): two copies would both
 # draw in the menu bar (the new one also moves an older copy aside by itself at start, mac/wifimenu/clock.c)
 OLD_EXTENSIONS = ['PiDisk', 'PiMach', 'PiScrn', 'Sound PiStorm', 'Wi-Fi & Bluetooth', 'Aurora68 Wi-Fi & Bluetooth']
@@ -110,6 +111,10 @@ Aurora68 Menu Extras - a clock (digital or analog, with the options of macOS's),
 Aurora68 Mouse - the control panel for the Pi's USB and Bluetooth mice: Modern or Classic pointer, its
     speed, acceleration and steady clicks, with the curve drawn as you change them (System 7 puts it into
     Control Panels when it is dropped on the System Folder). Needs kernel 0.21 or later.
+Aurora68 Keyboard - the control panel for the Pi's USB and Bluetooth keyboards: a key tester (every key lit
+    while held, the last key's name and code, the Pi's sound volume), a key map (a key becomes another key or a
+    combination, a Mac key such as Power or Help, or a volume key; Option and Command swapped for a Mac
+    layout) and the Mac's special keys on a PC keyboard. Needs kernel 0.21 or later.
 Aurora68 Agent - files and programs for the Pi's remote control: aurora68.py ls, pull, push, open,
     apps and quit from another computer (docs/13, "Files and applications"). It does nothing
     until the remote control asks; without remote=on in cmdline.txt it only waits.

@@ -34,6 +34,13 @@ MOUSE_ITEMS = [
     (RADIO, 162, 240, 178, 292, 'Off'),                 # 10 I_WOFF
 ]
 PANEL = (-1, 0, 222, 300)                               # top, left, bottom, right (left and right from X0)
+# the Aurora68 Keyboard panel (mac/kbdcp/kbdcp.c draws and hit-tests everything in these two)
+KEYBOARD_ITEMS = [
+    (USER, 46, 10, 64, 290, ''),                        # 1 I_TABS: Key Tester, Key Map, Mac Keys
+    (USER, 68, 4, 252, 296, ''),                        # 2 I_BODY: the page
+]
+KEYBOARD_PANEL = (-1, 0, 258, 300)
+PANELS = {'mouse': (MOUSE_ITEMS, PANEL), 'keyboard': (KEYBOARD_ITEMS, KEYBOARD_PANEL)}
 
 
 def ditl(items):
@@ -51,12 +58,14 @@ ap.add_argument('elf'); ap.add_argument('--name', required=True); ap.add_argumen
 ap.add_argument('-o', required=True)
 ap.add_argument('--icons', help="the panel's key in mkicons.py")
 ap.add_argument('--version', default='1.0')
+ap.add_argument('--panel', default='mouse', choices=sorted(PANELS), help="whose items and size: mouse (the default) or keyboard")
 a = ap.parse_args()
 img, nrel = build_image(a.elf)
 rf = ResourceFork()
 rf.add(b'cdev', -4064, img, attrs=0x20)                # purgeable is not wanted while open: the Control Panel locks it
-rf.add(b'DITL', -4064, ditl(MOUSE_ITEMS))
-t, l, b, r = PANEL
+items, panel = PANELS[a.panel]
+rf.add(b'DITL', -4064, ditl(items))
+t, l, b, r = panel
 rf.add(b'nrct', -4064, struct.pack('>h4h', 1, t, X0 + l, b, X0 + r))
 rf.add(b'mach', -4064, struct.pack('>HH', 0xFFFF, 0x0000))
 nm = a.name.encode('mac_roman')
