@@ -277,8 +277,16 @@ static volatile struct alice_keyboard_set *kbd_blk(void)
 }
 static uint32_t kbd_flags, kbd_n, kbd_from[ALICE_KBD_MAPS], kbd_to[ALICE_KBD_MAPS];
 static int kbd_loaded;
-extern uint32_t psmac_audio_master(void);
-extern void psmac_audio_master_set(uint32_t level, int muted);
+static uint32_t kbd_unmute = 0x100;
+static uint32_t mac_volume(void)                    /* 0-7, or 0x100 when the Mac is not running yet */
+{
+    extern int psmac_boot_mac_talking(void);
+    extern uint8_t *psmac_mac_ram_ptr(void);
+    if (!psmac_boot_mac_talking()) {
+        return 0x100;
+    }
+    return ((volatile uint8_t *)psmac_mac_ram_ptr())[0x260] & 7u;
+}
 static void kbd_publish(void)
 {
     volatile struct alice_keyboard_set *b = kbd_blk();
@@ -291,29 +299,54 @@ static void kbd_publish(void)
         b->cur_from[i] = i < kbd_n ? kbd_from[i] : 0;
         b->cur_to[i] = i < kbd_n ? kbd_to[i] : 0;
     }
-    b->volume = psmac_audio_master();
-    b->version = 1;
+    b->volume = mac_volume() | (kbd_unmute <= 7 ? 0x100u : 0);
+    b->version = 2;
     __asm__ volatile("dmb ish" ::: "memory");
     b->magic = ALICE_IN_KBD_MAGIC;
 }
+/* the volume keys move the Mac's own volume (1 December 2026, the owner: "the sound slider needs to match the system
+   sound"): SdVolume ($260) and its parameter-RAM image SPVolCtl ($208), bits 0-2, as the Sound control panel sets them, so
+   that Aurora68 Play's slider, the Sound control panel and Aurora68 Keyboard's meter all show one level. Mute keeps the
+   level it took away and gives it back. */
 static void kbd_action(uint32_t code)
 {
-    uint32_t v = psmac_audio_master(), level = v & 0xff;
-    int muted = (v & 0x100u) != 0;
+    extern uint8_t *psmac_mac_ram_ptr(void);
+    uint32_t level = mac_volume();
+    if (level > 7) {
+        return;
+    }
     if (code == 1) {
-        level = level < 16 ? level + 1 : 16;
-        muted = 0;
+        level = level < 7 ? level + 1 : 7;
+        kbd_unmute = 0x100;
     } else if (code == 2) {
         level = level ? level - 1 : 0;
+        kbd_unmute = 0x100;
     } else if (code == 3) {
-        muted = !muted;
+        if (kbd_unmute <= 7) {
+            level = kbd_unmute;
+            kbd_unmute = 0x100;
+        } else {
+            kbd_unmute = level;
+            level = 0;
+        }
     }
-    psmac_audio_master_set(level, muted);
+    volatile uint8_t *ram = psmac_mac_ram_ptr();
+    ram[0x260] = (uint8_t)((ram[0x260] & 0xf8u) | level);
+    ram[0x208] = (uint8_t)((ram[0x208] & 0xf8u) | level);
     volatile struct alice_keyboard_set *b = kbd_blk();
     if (b) {
-        b->volume = psmac_audio_master();
+        b->volume = level | (kbd_unmute <= 7 ? 0x100u : 0);
     }
-    kprintf("[INPUT] volume of the Pi's sound: %u of 16%s\n", level, muted ? ", muted" : "");
+    kprintf("[INPUT] the Mac's volume: %u of 7%s\n", level, kbd_unmute <= 7 ? " (muted)" : "");
+}
+static void kbd_media(uint32_t code)                /* Aurora68 Play's transport: it watches media_seq */
+{
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (b) {
+        b->media_code = code;
+        __asm__ volatile("dmb ish" ::: "memory");
+        b->media_seq++;
+    }
 }
 /* a key from a keyboard on the Pi, by HID page and usage: the map's, or the volume keys' default; 0: not mapped */
 static uint32_t kbd_target(uint32_t from)
@@ -330,6 +363,14 @@ static uint32_t kbd_target(uint32_t from)
         return 0x80000000u | 3u << 24 | 2u;
     case 0x000c00e2u: case 0x0007007fu:           /* Mute */
         return 0x80000000u | 3u << 24 | 3u;
+    case 0x000c00cdu:                             /* Play/Pause: Aurora68 Play */
+        return 0x80000000u | 4u << 24 | 1u;
+    case 0x000c00b5u:                             /* Next Track */
+        return 0x80000000u | 4u << 24 | 2u;
+    case 0x000c00b6u:                             /* Previous Track */
+        return 0x80000000u | 4u << 24 | 3u;
+    case 0x000c00b7u:                             /* Stop */
+        return 0x80000000u | 4u << 24 | 4u;
     default:
         return 0;
     }
@@ -362,6 +403,8 @@ static int kbd_map(uint32_t from, int down, uint32_t mods)   /* 1: done here */
         in_put(ALICE_IN_MACKEY, (int32_t)code, down, (int32_t)mods);
     } else if (type == 3 && down) {
         kbd_action(code);
+    } else if (type == 4 && down) {
+        kbd_media(code);
     }
     return 1;
 }
@@ -633,6 +676,15 @@ static void kbd_poll(void)
     }
     if (b->magic != ALICE_IN_KBD_MAGIC) {
         kbd_publish();
+    }
+    {   /* the Mac's volume as it is now (the Sound control panel, Aurora68 Play), for the panel's meter */
+        uint32_t v = mac_volume();
+        if (v <= 7) {
+            if (v && kbd_unmute <= 7) {
+                kbd_unmute = 0x100;                 /* raised elsewhere: no longer muted */
+            }
+            b->volume = v | (kbd_unmute <= 7 ? 0x100u : 0);
+        }
     }
     uint32_t seq = b->req_seq;
     if (seq == b->ack_seq) {

@@ -4,11 +4,13 @@
  * The keys of a keyboard on the Pi reach the Mac through the kernel (emu68/src/alice/alice_psmac.c) and .PiInput; the
  * kernel holds a small map (struct alice_keyboard_set, alice_psmac.h, in the card's input page after the pointer's
  * block): a key can become another key, a key with modifiers (Command-Shift-3), a key a PC keyboard lacks (Power,
- * Help, Clear) or a volume action for the Pi's sound, and Option and Command can be swapped for a Mac layout. The
+ * Help, Clear), a volume action for the Mac's sound or one of Aurora68 Play's (play/pause, next, previous, stop), and
+ * Option and Command can be swapped for a Mac layout. The
  * kernel applies each change at once and keeps it in aurora68-keyboard.txt on the card. Three pages:
  *   Key Tester  an Apple Extended Keyboard drawn small, each key lit while the Mac holds it (the Mac's own KeyMap, so
  *               the SE's ADB keyboard shows too), the last key from a keyboard on the Pi by name and HID code, and the
- *               Pi's sound volume, which the volume keys and a keyboard's knob change;
+ *               Mac's sound volume (the Sound control panel's 0-7), which the volume keys and a keyboard's knob change;
+ *               the left and right modifiers of a keyboard on the Pi lit by side (mod_lit);
  *   Key Map     the map, Add (press the key, then choose what it does), Remove, Defaults, Swap Option and Command;
  *   Mac Keys    the Mac's special keys and the PC keys that give them, each lit while held.
  * Everything is drawn and hit-tested here, in two user items (the tabs, the page): one bit, as on the SE's screen.
@@ -113,7 +115,8 @@ static char *target_name(char *p, unsigned long t)
 {
 	unsigned long type = t >> 24 & 0x7f, add = t >> 16 & 0xff, code = t & 0xffff;
 	if (type == 0) return cat(p, "nothing");
-	if (type == 3) return cat(p, code == 1 ? "Pi volume up" : code == 2 ? "Pi volume down" : "Pi sound mute");
+	if (type == 3) return cat(p, code == 1 ? "Mac volume up" : code == 2 ? "Mac volume down" : "Mac sound mute");
+	if (type == 4) return cat(p, code == 1 ? "Play: play/pause" : code == 2 ? "Play: next" : code == 3 ? "Play: previous" : "Play: stop");
 	if (type == 2) {
 		for (unsigned i = 0; i < sizeof mac_targets / sizeof mac_targets[0]; i++) if (mac_targets[i].code == code) { p = cat(p, "Mac "); return cat(p, mac_targets[i].name); }
 		p = cat(p, "Mac key $"); return hex(p, code, 2);
@@ -224,6 +227,42 @@ static void key_rect(int i, Rect *r)
 	setr(r, l, t, rr, bb);
 }
 static int key_down(unsigned char code) { return (LM_KEYMAP[code >> 3] >> (code & 7)) & 1; }
+/* a modifier's side. Mac OS gives both Shift keys one code, both Commands one, both Options and both Controls one (the
+   Apple Extended Keyboard's right-hand codes come only from an ADB keyboard put in its other mode, which the System
+   does not do), so the Mac's KeyMap cannot say which was pressed. The kernel's last HID modifier byte can, for a
+   keyboard on the Pi: bits 0-3 left Control, Shift, Alt, GUI, 4-7 the right ones, as pressed (before the map; with
+   Swap the Alt key is the Mac's Command). -1: no keyboard on the Pi holds it, the KeyMap decides */
+static int mod_lit(unsigned char code)
+{
+	int type, right;
+	switch (code) {
+	case 0x3b: type = 0; right = 0; break;      /* Control */
+	case 0x3e: type = 0; right = 1; break;
+	case 0x38: type = 1; right = 0; break;      /* Shift */
+	case 0x3c: type = 1; right = 1; break;
+	case 0x3a: type = 2; right = 0; break;      /* Option */
+	case 0x3d: type = 2; right = 1; break;
+	case 0x37: type = 3; right = 0; break;      /* Command */
+	case 0x36: type = 3; right = 1; break;
+	default: return -1;
+	}
+	if (!have || blk()->version < 2) return -1;
+	unsigned long m = blk()->last_mods;
+	int hid = type;                             /* HID's order is Control, Shift, Alt (Option), GUI (Command) too */
+	if (flags & KB_SWAP) hid = type == 2 ? 3 : type == 3 ? 2 : type;
+	if (!((m >> hid | m >> (hid + 4)) & 1)) return -1;
+	return (int)(m >> (hid + (right ? 4 : 0)) & 1);
+}
+static int key_lit(unsigned char code)
+{
+	int m = mod_lit(code);
+	if (m >= 0) return m;
+	if (code == 0x3e) code = 0x3b;              /* the right-hand modifiers lit with the left ones on an ADB keyboard */
+	else if (code == 0x3c) code = 0x38;
+	else if (code == 0x3d) code = 0x3a;
+	else if (code == 0x36) code = 0x37;
+	return key_down(code);
+}
 static void draw_key(int i)
 {
 	Rect r; key_rect(i, &r);
@@ -236,23 +275,23 @@ static void draw_key(int i)
 		if (w <= r.right - r.left - 2) str_at((short)((r.left + r.right - w) / 2), (short)(r.bottom - 4), l);
 		normal();
 	}
-	if (key_down(keys[i].code)) { Rect in = r; InsetRect(&in, 1, 1); InvertRect(&in); }
+	if (key_lit(keys[i].code)) { Rect in = r; InsetRect(&in, 1, 1); InvertRect(&in); }
 }
 static void draw_volume(void)
 {
 	Rect b; item_box(I_BODY, &b);
 	volatile struct kbset *k = blk();
-	unsigned long v = have ? k->volume : 16;
+	unsigned long v = have ? k->volume : 7;   /* the Mac's own level, 0-7 (the Sound control panel's), since kernel 0.21 */
 	Rect r; setr(&r, (short)(b.left + 6), (short)(b.bottom - 22), (short)(b.right - 6), (short)(b.bottom - 4));
 	EraseRect(&r);
 	small();
-	str_at(r.left, (short)(r.bottom - 5), "Pi sound");
-	for (int i = 0; i < 16; i++) {
-		Rect s; setr(&s, (short)(r.left + 46 + i * 9), (short)(r.bottom - 6 - i / 2), (short)(r.left + 53 + i * 9), (short)(r.bottom - 4));
+	str_at(r.left, (short)(r.bottom - 5), "Volume");
+	for (int i = 0; i < 7; i++) {
+		Rect s; setr(&s, (short)(r.left + 46 + i * 18), (short)(r.bottom - 6 - i), (short)(r.left + 60 + i * 18), (short)(r.bottom - 4));
 		FrameRect(&s);
 		if (!(v & 0x100) && (unsigned long)i < (v & 0xff)) PaintRect(&s);
 	}
-	{ char t[24], *p = t; if (v & 0x100) cat(p, "muted"); else { p = num(p, (long)(v & 0xff)); cat(p, " of 16"); } str_at((short)(r.left + 46 + 16 * 9 + 6), (short)(r.bottom - 5), t); }
+	{ char t[24], *p = t; if (v & 0x100) cat(p, "muted"); else { p = num(p, (long)(v & 0xff)); cat(p, " of 7"); } str_at((short)(r.left + 46 + 7 * 18 + 6), (short)(r.bottom - 5), t); }
 	normal();
 	seen_vol = v;
 }
@@ -279,9 +318,13 @@ static void draw_last(void)
 		for (unsigned long i = 0; i < n; i++) if (from[i] == k->last_from) { p = cat(p, "Mapped to "); p = target_name(p, to[i]); }
 		if (!t[0]) {
 			unsigned long f = k->last_from;
-			if (f == 0xc00e9UL || f == 0x70080UL) cat(t, "The Pi's sound: volume up (the default)");
-			else if (f == 0xc00eaUL || f == 0x70081UL) cat(t, "The Pi's sound: volume down (the default)");
-			else if (f == 0xc00e2UL || f == 0x7007fUL) cat(t, "The Pi's sound: mute (the default)");
+			if (f == 0xc00e9UL || f == 0x70080UL) cat(t, "The Mac's sound: volume up (the default)");
+			else if (f == 0xc00eaUL || f == 0x70081UL) cat(t, "The Mac's sound: volume down (the default)");
+			else if (f == 0xc00e2UL || f == 0x7007fUL) cat(t, "The Mac's sound: mute (the default)");
+			else if (f == 0xc00cdUL) cat(t, "Aurora68 Play: play/pause (the default)");
+			else if (f == 0xc00b5UL) cat(t, "Aurora68 Play: next (the default)");
+			else if (f == 0xc00b6UL) cat(t, "Aurora68 Play: previous (the default)");
+			else if (f == 0xc00b7UL) cat(t, "Aurora68 Play: stop (the default)");
 			else if ((f >> 16) == 12) cat(t, "Not used yet: map it in Key Map");
 			else cat(t, "The Mac's own key for it");
 		}
@@ -301,8 +344,11 @@ static void draw_tester(void)
 static void list_rect(Rect *r) { Rect b; item_box(I_BODY, &b); setr(r, (short)(b.left + 6), (short)(b.top + 6), (short)(b.right - 6), (short)(b.top + 6 + 6 * 13 + 2)); }
 static void btn_rect(int i, Rect *r) { Rect b; item_box(I_BODY, &b); short w = 64; setr(r, (short)(b.left + 6 + i * (w + 6)), (short)(b.top + 96), (short)(b.left + 6 + i * (w + 6) + w), (short)(b.top + 112)); }
 static void swap_rect(Rect *r) { Rect b; item_box(I_BODY, &b); setr(r, (short)(b.left + 6), (short)(b.top + 120), (short)(b.left + 18), (short)(b.top + 132)); }
-/* the choices once the key is pressed: 0 another key, 1-3 volume, 4-9 Mac keys, 10 nothing, 11 cancel */
-static const char *const choices[12] = { "Another key", "Vol +", "Vol -", "Mute", "Power", "Help", "Clear", "F13", "F14", "F15", "Nothing", "Cancel" };
+/* the choices once the key is pressed: 0 another key, 1-3 volume, 4-9 Mac keys, 10-13 Aurora68 Play, 14 nothing, 15 cancel */
+#define NCHOICES 16
+#define CH_CANCEL 15
+static const char *const choices[NCHOICES] = { "Another key", "Vol +", "Vol -", "Mute", "Power", "Help", "Clear", "F13", "F14", "F15",
+                                               "Play/Pause", "Next", "Previous", "Stop", "Nothing", "Cancel" };
 static void choice_rect(int i, Rect *r) { Rect b; item_box(I_BODY, &b); short w = 68, c = (short)(i % 4), row = (short)(i / 4); setr(r, (short)(b.left + 6 + c * (w + 3)), (short)(b.top + 40 + row * 20), (short)(b.left + 6 + c * (w + 3) + w), (short)(b.top + 56 + row * 20)); }
 static void draw_map(void)
 {
@@ -315,13 +361,13 @@ static void draw_map(void)
 		else if (cap == 3) str_at((short)(b.left + 10), (short)(b.top + 24), "Press its new key or combination...");
 		else { p = cat(t, ""); p = hid_name(p, cap_from); cat(p, " should give:"); str_at((short)(b.left + 10), (short)(b.top + 24), t); }
 		TextFace(0);
-		if (cap == 2) for (int i = 0; i < 12; i++) { choice_rect(i, &r); button(&r, choices[i], 0); }
+		if (cap == 2) for (int i = 0; i < NCHOICES; i++) { choice_rect(i, &r); button(&r, choices[i], 0); }
 		else {
 			small();
 			str_at((short)(b.left + 10), (short)(b.top + 40), cap == 1 ? "On a keyboard on the Pi: a key, a media key or a knob." :
 			       "With Command, Shift, Option or Control held if you like (Cmd-Shift-3).");
 			normal();
-			choice_rect(11, &r); button(&r, "Cancel", 0);
+			choice_rect(CH_CANCEL, &r); button(&r, "Cancel", 0);
 		}
 		return;
 	}
@@ -427,18 +473,19 @@ static void click_map(Point pt)
 {
 	Rect r;
 	if (cap == 2) {
-		for (int i = 0; i < 12; i++) {
+		for (int i = 0; i < NCHOICES; i++) {
 			choice_rect(i, &r);
 			if (!inr(pt, &r) || !track_button(&r)) continue;
 			if (i == 0) { cap = 3; cap_keys = blk()->keys; draw_body(); return; }
 			if (i >= 1 && i <= 3) set_map(cap_from, 3UL << 24 | (unsigned long)i);
 			else if (i >= 4 && i <= 9) set_map(cap_from, 2UL << 24 | mac_targets[i - 4].code);
-			else if (i == 10) set_map(cap_from, 0);
+			else if (i >= 10 && i <= 13) set_map(cap_from, 4UL << 24 | (unsigned long)(i - 9));   /* Aurora68 Play's transport */
+			else if (i == 14) set_map(cap_from, 0);
 			cap = 0; draw_body(); return;
 		}
 		return;
 	}
-	if (cap) { choice_rect(11, &r); if (inr(pt, &r) && track_button(&r)) { cap = 0; draw_body(); } return; }
+	if (cap) { choice_rect(CH_CANCEL, &r); if (inr(pt, &r) && track_button(&r)) { cap = 0; draw_body(); } return; }
 	list_rect(&r);
 	if (inr(pt, &r)) {
 		short i = (short)((pt.v - r.top - 1) / 13);

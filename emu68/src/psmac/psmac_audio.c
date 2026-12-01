@@ -58,6 +58,8 @@
 #include "psmac_audio_fir.h"
 #include "psmac_video.h"                       /* source 5's calls, below */
 #include "third_party/minimp3/minimp3.h"              /* the declarations; psmac_mp3.c compiles the decoder */
+#include "psmac_eq.h"                                  /* Aurora68 Play's equaliser */
+static struct eq eqz;
 #include "psmac_codec.h"                               /* FLAC, Ogg Vorbis, ALAC (psmac_flac.c, psmac_ogg.c, psmac_alac.c) */
 
 extern const char *psmac_option(const char *key);                /* psmac_bus.c */
@@ -472,6 +474,8 @@ static void str_command(void)
         str_reset_req = 0;
         if (st.on) kprintf("[AUDIO] stream: the 68k was reset; the stream stopped\n");
         st.on = 0;
+        eqz.on = 0;                            // the equaliser waits for Play to say again
+        eqz.meters = 0;
         str_finish_stop();
         str->done_seq = str->cmd_seq;
         return;
@@ -695,11 +699,45 @@ static void str_next(int32_t *l, int32_t *rt)
     *rt = (int32_t)f[1] * (int32_t)(vol & 0xffff) / 256 * st.gain / 256;
 }
 /* the stream's part of a poll: commands, bytes, one slice of decoding, the block's numbers */
+// the equaliser's settings when Play changes them, its meters when its window wants them (docs/09 "The equaliser")
+static uint64_t eq_meter_t;
+static void eq_poll(void)
+{
+    if (str->eq_seq != str->eq_done) {
+        uint32_t seq = str->eq_seq;
+        __asm__ volatile("dmb ish" ::: "memory");
+        if (eqz.rate != out_rate) {
+            eq_init(&eqz, out_rate);
+        }
+        int was_on = eqz.on, was_meters = eqz.meters;
+        eq_set(&eqz, (str->eq_flags & PSMB_EQ_ON) != 0, (const int8_t *)str->eq_gain, str->eq_pre);
+        eqz.meters = (str->eq_flags & PSMB_EQ_METERS) != 0;
+        if (eqz.on != was_on || eqz.meters != was_meters) {
+            kprintf("[AUDIO] equaliser from Aurora68 Play: %s, meters %s, preamp %d, bands %d %d %d %d %d %d %d %d %d %d (tenths of a dB)\n",
+                    eqz.on ? "on" : "off", eqz.meters ? "on" : "off", eqz.pre, eqz.gain[0], eqz.gain[1], eqz.gain[2], eqz.gain[3],
+                    eqz.gain[4], eqz.gain[5], eqz.gain[6], eqz.gain[7], eqz.gain[8], eqz.gain[9]);
+        }
+        if (!eqz.meters) {
+            for (int i = 0; i < EQ_BANDS; i++) {
+                eqz.env[i] = 0;
+                str->eq_level[i] = 0;
+            }
+        }
+        str->eq_done = seq;
+    }
+    if (eqz.meters && now() - eq_meter_t > hz() / 30) {
+        eq_meter_t = now();
+        for (int i = 0; i < EQ_BANDS; i++) {
+            str->eq_level[i] = eq_level(&eqz, i);
+        }
+    }
+}
 static void str_poll(void)
 {
     static uint32_t title_seen;
     if (!str) return;
     str_command();
+    eq_poll();
     if (str->title_seq != title_seen) {       /* "now playing", as the Mac says it; only plain ASCII goes to the log */
         char t[129];
         title_seen = str->title_seq;
@@ -861,8 +899,16 @@ static void mix_frame(int16_t *lo, int16_t *ro)
     card_took = 0;
     if (card) { rs_step(&card_rs, card_next, &x, &y); l += x; r += y; sl += x; sr += y; }
     if (card_took) card_recent = 0; else if (card_recent < 2 * FIR_TAPS) card_recent++;
-    if (str) { rs_step(&str_rs, str_next, &x, &y); l += x; r += y; if (str_spk) { sl += x; sr += y; } }
-    if (vid_on) { rs_step(&vid_rs, vid_next, &x, &y); l += x; r += y; if (str_spk) { sl += x; sr += y; } }   /* the video card's sound */
+    {   /* Play's stream and the video card's sound, through the equaliser when it is on or measured */
+        int32_t pl = 0, pr = 0;
+        if (str) { rs_step(&str_rs, str_next, &x, &y); pl += x; pr += y; }
+        if (vid_on) { rs_step(&vid_rs, vid_next, &x, &y); pl += x; pr += y; }   /* the video card's sound */
+        if (eqz.on || eqz.meters) {
+            eq_frame(&eqz, &pl, &pr);
+        }
+        l += pl; r += pr;
+        if (str_spk) { sl += pl; sr += pr; }
+    }
 #ifdef PSMAC_A2
     if (gst_on) { rs_step(&gst_rs, gst_next, &x, &y); l += x; r += y; }    /* the Apple II's speaker (not the SE's own speaker yet) */
 #endif
@@ -1158,6 +1204,7 @@ void psmac_audio_start(uint8_t *win)
     str->size = PSMB_STR_SIZE; str->data_off = PSMB_OFF_STRRING; str->pibuf_size = STR_PIBUF;
     str->out_kind = (uint32_t)out_kind; str->out_rate = out_kind ? out_rate : 0;
     mp3dec_init(&mp3d); str_rs.idle = FIR_TAPS;
+    eq_init(&eqz, out_rate);
     __asm__ volatile("dmb ish" ::: "memory");
     str->version = PSMB_STR_VERSION; str->magic = PSMB_STR_MAGIC;
     if (out_want == OUT_OFF && !quiet) kprintf("[AUDIO] mac.audio=off: the Mac's sound stays on %s\n", psmac_board_se && !psmac_board_solo ? "the SE's speaker" : "nothing here");
@@ -1254,5 +1301,12 @@ void psmac_audio_report(void)
                 sn[s], st.format == PSMB_STR_PCM ? "PCM" : "MPEG", str->rate, str->channels, str->bitrate, str->pos_ms / 1000, str->pos_ms / 100 % 10,
                 str->length_ms / 1000, str->length_ms / 100 % 10, str->mpeg_frames, str->buffered >> 10, (int)(str->head - str->tail),
                 str->underruns, str->skipped, str->load, str_max_us, str->volume);
+    }
+    if (eqz.on || eqz.meters) {
+        kprintf("[PSMAC]   equaliser: %s, meters %s, seq %u, levels", eqz.on ? "on" : "off", eqz.meters ? "on" : "off", str ? str->eq_done : 0);
+        for (int i = 0; i < EQ_BANDS; i++) {
+            kprintf(" %u", eq_level(&eqz, i));
+        }
+        kprintf("\n");
     }
 }

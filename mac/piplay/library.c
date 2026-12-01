@@ -155,7 +155,8 @@ static char problem_buf[360];                    /* 1.7: the servers found, or a
 
 /* ---- the queue (play/core/queue.c): the songs, the one heard (Q.cur), the one whose stream is sent (Q.feed) ---- */
 struct qitem { char id[9], album[9]; unsigned long secs; char title[48], artist[40]; char video; unsigned short vw, vh;
-               char link[9]; };                  /* 1.7: a song's music video, when the server said */
+               char link[9];                     /* 1.7: a song's music video, when the server said */
+               char altitle[32]; };              /* 1.9: its album's title, for Up Next's Album column ("" not known) */
 /* video: a music video, shown on the video decoder card (/vmpeg/, its picture vw x vh, 0 when not known) or without
    the card its sound (/vaudio/) */
 #define MAX_Q 250
@@ -198,6 +199,7 @@ static int saved_shown, have_saved;
 #define BAR_H   40
 #define R_LINE  16
 #define R_ALBUM 36
+#define FILM_W 15                                /* the film mark and the space after it */
 
 /* ---- jobs for the network, one at a time ---------------------------------------------------------- */
 enum { J_NONE, J_INFO, J_LIST, J_QUEUE, J_NOWART, J_VIEWART, J_THUMBS, J_BARART, J_DEV };
@@ -547,10 +549,26 @@ static int line_row(int i)                       /* -1 the previous page, -2 the
 }
 static int row_line(int r) { return a68_list_row_line(&list, r) + vline(); }
 static short row_h(void) { return CUR->kind == V_ALBUMS ? R_ALBUM : R_LINE; }
+/* the songs' lists in columns (1.9, the owner's wish of 1 December 2026): #, Song, Artist, Album, Time under a strip of
+   headings, as iTunes and Music show them. An album's tracks leave out the album (it heads them), an artist's songs the
+   artist; a narrow window drops the album first */
+#define COLS_H 14
+static int col_view(void) { return CUR->kind == V_TRACKS || CUR->kind == V_QUEUE || CUR->kind == V_ARTIST; }
 static Rect list_rect(void)
 {
-	Rect r = { (short)(HEAD_H + 1 + (CUR->kind == V_TRACKS ? ALBUM_H : 0)), 0, (short)(LH - BAR_H - 1), (short)(LW - 15) };
+	Rect r = { (short)(HEAD_H + 1 + (CUR->kind == V_TRACKS ? ALBUM_H : 0) + (col_view() ? COLS_H : 0)), 0,
+	           (short)(LH - BAR_H - 1), (short)(LW - 15) };
 	return r;
+}
+struct cols { short song, artist, album, time; };    /* left edges (0: not shown); time: the right edge of the times */
+static void columns(const Rect *lr, struct cols *c)
+{
+	short x0 = 30, end = (short)(lr->right - 8), tw = 34 + FILM_W, w = (short)(end - tw - x0);
+	int art = CUR->kind != V_ARTIST, alb = CUR->kind != V_TRACKS && w >= 300;
+	c->song = x0; c->time = end; c->artist = c->album = 0;
+	if (art && alb) { c->artist = (short)(x0 + w * 46 / 100); c->album = (short)(x0 + w * 73 / 100); }
+	else if (art) c->artist = (short)(x0 + w * 62 / 100);
+	else if (alb) c->album = (short)(x0 + w * 62 / 100);
 }
 static int visible(void) { Rect r = list_rect(); int n = (r.bottom - r.top) / row_h(); return n < 1 ? 1 : n; }
 static int tracking;                             /* the scroll bar's arrows or page areas held (1.8) */
@@ -831,6 +849,7 @@ static void row_item(struct qitem *q, int i)
 {
 	struct a68_row *r = &rows[i];
 	fill_item(q, r->id, r->album, r->text, r->sub, r->secs);
+	copy(q->altitle, r->altitle[0] ? r->altitle : CUR->kind == V_TRACKS ? CUR->title : "", sizeof q->altitle);
 	q->vw = r->vw; q->vh = r->vh;
 	q->video = r->kind == 'V';
 	copy(q->link, r->video, 9);
@@ -901,6 +920,7 @@ static void got_queue(void)
 			continue;
 		}
 		fill_item(&item, t.id, t.album, t.title, t.artist, t.secs);
+		copy(item.altitle, t.full && t.album_title ? t.album_title : "", sizeof item.altitle);
 		copy(item.link, t.video, 9);
 		if (adding) { if (a68q_insert(&Q, place, &item) < 0) break; place++; n++; continue; }
 		if (n >= MAX_Q) break;
@@ -1003,7 +1023,7 @@ static void lib_refresh(void)
 /* the device's part of the player: an id kept in the preferences and the Mac's name */
 void lib_device(const char *id, const char *name)
 {
-	dv_init(&dev, id, name, "1.8.2", "classic");
+	dv_init(&dev, id, name, "1.9", "classic");
 	dev.client = cl;                             /* videos=1: a video sent here comes as a V line */
 	dev.video = vc_present() && srv_mpeg1;       /* 1.6: with the video decoder card it shows them (the announce's video=1) */
 	dev_ready = id[0] != 0;
@@ -1061,7 +1081,7 @@ static void next_job(void)
 	}
 	if (want_queue) {
 		want_queue = 0;
-		job_links = instead_on() && !q_nolinks;      /* the songs' videos, to play instead */
+		job_links = !q_nolinks;                      /* the songs' videos (to play instead) and albums' titles (1.9) */
 		a68_path_tracks(job_links ? &cl_links : &cl, q_album, q_artist, 0, MAX_Q, path, sizeof path);
 		start_job(J_QUEUE, path);
 		return;
@@ -1393,7 +1413,6 @@ static void draw_film(void *w, short x, short base)
 	ForeColor(33); BackColor(30);
 	CopyBits(&bm, (char *)w + 2, &src, &dst, 1 /* srcOr */, 0);
 }
-#define FILM_W 15                                /* the mark and the space after it */
 static void draw_line(int li, Rect *lr)
 {
 	short h = row_h(), y = (short)(lr->top + (li - CUR->top) * h);
@@ -1428,6 +1447,32 @@ static void draw_line(int li, Rect *lr)
 		MoveTo(50, (short)(y + 28));
 		clip_text(right, lr->right - 60 - FILM_W);
 		if (rows[i].videos) draw_film(lw, (short)(50 + TextWidth(right, 0, (int)strlen(right)) + 5), (short)(y + 28));
+	} else if (col_view() && (rows[i].kind == 'T' || rows[i].kind == 'V')) {
+		struct cols c;
+		char n[8];
+		short base = (short)(y + 12), next;
+		columns(lr, &c);
+		if (CUR->kind == V_QUEUE) put_num(n, (unsigned long)i + 1)[0] = 0;   /* Up Next: the place in the queue */
+		else if (rows[i].kind == 'V') n[0] = 0;
+		else put_num(n, rows[i].num ? rows[i].num : (unsigned long)i + 1)[0] = 0;
+		if (playing_row(i)) put_str(n, "\xA5")[0] = 0;   /* a bullet by the song that plays */
+		draw_right(n, 22, base);
+		next = c.artist ? c.artist : c.album ? c.album : (short)(c.time - 34 - FILM_W);
+		MoveTo(c.song, base);
+		if (rows[i].kind == 'V') { draw_film(lw, c.song, (short)(y + 11)); MoveTo((short)(c.song + FILM_W), base); }
+		clip_text(rows[i].text, next - 8 - (rows[i].kind == 'V' ? FILM_W : 0) - c.song);
+		if (c.artist) {
+			next = c.album ? c.album : (short)(c.time - 34 - FILM_W);
+			MoveTo(c.artist, base);
+			clip_text(artist_or(rows[i].sub, ""), next - 8 - c.artist);
+		}
+		if (c.album) {
+			MoveTo(c.album, base);
+			clip_text(rows[i].altitle, c.time - 34 - FILM_W - 8 - c.album);
+		}
+		row_texts(i, right);
+		if (rows[i].kind == 'T' && rows[i].video[0]) draw_film(lw, (short)(c.time - 34 - FILM_W + 2), (short)(y + 11));
+		draw_right(right, c.time, base);
 	} else {
 		short x = 8;
 		int film = (rows[i].kind == 'T' && rows[i].video[0]) || (rows[i].kind == 'A' && rows[i].videos);
@@ -1492,6 +1537,23 @@ static void draw_list(void)
 	for (li = CUR->top; li < CUR->top + v + 1 && li < n; li++) draw_line(li, &lr);
 	short y = (short)(lr.top + (n - CUR->top) * row_h());
 	if (y < lr.bottom) { Rect rest = { y, lr.left, lr.bottom, lr.right }; EraseRect(&rest); }
+}
+/* the strip of column headings over a songs' list */
+static void draw_cols_head(void)
+{
+	Rect lr = list_rect(), r = { (short)(lr.top - COLS_H), 0, (short)(lr.top - 1), (short)LW };
+	struct cols c;
+	if (!lw || !col_view()) return;
+	EraseRect(&r);
+	columns(&lr, &c);
+	TextFont(3); TextSize(9); TextFace(1);
+	draw_right("#", 22, (short)(r.bottom - 3));
+	MoveTo(c.song, (short)(r.bottom - 3)); DrawText("Song", 0, 4);
+	if (c.artist) { MoveTo(c.artist, (short)(r.bottom - 3)); DrawText("Artist", 0, 6); }
+	if (c.album) { MoveTo(c.album, (short)(r.bottom - 3)); DrawText("Album", 0, 5); }
+	draw_right("Time", c.time, (short)(r.bottom - 3));
+	TextFace(0);
+	MoveTo(0, (short)(lr.top - 1)); LineTo((short)LW, (short)(lr.top - 1));
 }
 static void draw_album_head(void)
 {
@@ -1614,6 +1676,7 @@ void lib_update(void)
 	EraseRect(PORT_RECT(lw));
 	draw_head();
 	draw_album_head();
+	draw_cols_head();
 	draw_list();
 	draw_bar();
 	DrawControls(lw);
@@ -1797,6 +1860,9 @@ void lib_key(EventRecord *ev)
 	static int ntyped;
 	static unsigned long typed_t;
 	int c = (int)(ev->message & charCodeMask), i;
+	if (!lw) return;
+	SetPort(lw);                                 /* 1.9: the keys drew into whichever window the main loop drew in last (the
+	                                                player's clock), so the arrows moved the selection unseen */
 	switch (c) {
 	case 0x1E: select_line(CUR->sel - 1); return;        /* up arrow */
 	case 0x1F: select_line(CUR->sel + 1); return;        /* down arrow */
@@ -2107,6 +2173,7 @@ static void queue_rows(void)
 		w->kind = q->video ? 'V' : 'T';
 		copy(w->id, q->id, 9); copy(w->album, q->album, 9); copy(w->video, q->link, 9);
 		copy(w->text, q->title, sizeof w->text); copy(w->sub, q->artist, sizeof w->sub);
+		copy(w->altitle, q->altitle, sizeof w->altitle);
 		w->secs = q->secs;
 	}
 	list.n = n; list.total = n; list.from = 0;

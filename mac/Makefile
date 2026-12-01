@@ -51,6 +51,11 @@ $(B)/Aurora68-Machine.bin: $(B)/pimach.bin.raw ../tools/mac/mkinit.py ../tools/m
 # the sound card as the Sound Manager 3 output device (docs/09, "Sound through HDMI"). Its Mac name was
 # "Sound PiStorm", which sorts after "Sound Manager"; "Aurora68 Sound" (21 November 2026) sorts before it,
 # so the extension waits for the Sound Manager 3.0 by itself (mac/pisound.s, "Waiting for the Sound Manager")
+# the sound card's icon for the Sound control panel's Sound Out list (pisound.s .incbin: the 'sound' ICN#'s picture)
+$(B)/sound_icon.bin: $(ICONS)
+	@mkdir -p $(B)
+	$(PY) -c "import sys; sys.path.insert(0, '../tools/mac'); from mkicons import family; open('$@', 'wb').write(family('sound')[b'ICN#'][:128])"
+$(B)/pisound.o: $(B)/sound_icon.bin
 $(B)/Aurora68-Sound.bin: $(B)/pisound.bin.raw ../tools/mac/mkinit.py ../tools/mac/rsrc.py $(ICONS)
 	$(PY) ../tools/mac/mkinit.py --init $(B)/pisound.bin.raw --name "Aurora68 Sound" --icons sound -o $@
 
@@ -358,7 +363,7 @@ $(B)/pp/net.o: piplay/net.s
 	@mkdir -p $(B)/pp
 	$(AS) -o $@ $<
 PP_CFLAGS = $(subst -I$(B),-I$(B)/pp,$(CFLAGS)) -I$(CORE)/include
-PP_H = c/toolbox.h c/screens.h $(B)/pp/toolbox_gen.h ../emu68/src/psmac/psmb.h piplay/radio.h piplay/library.h piplay/fetch.h piplay/media.h piplay/vcard.h $(CORE_H)
+PP_H = c/toolbox.h c/screens.h $(B)/pp/toolbox_gen.h ../emu68/src/psmac/psmb.h piplay/radio.h piplay/library.h piplay/fetch.h piplay/media.h piplay/vcard.h piplay/eqwin.h $(CORE_H)
 $(B)/pp/piplay.o: piplay/piplay.c $(PP_H)
 	$(CC) $(PP_CFLAGS) -I../emu68/src/psmac -c -o $@ $<
 # the internet radio: Riptide's .IPP6 (IPP6.h, its interface header) or MacTCP and the resolver (radio.c); the stations' answers
@@ -368,6 +373,8 @@ $(B)/pp/radio.o: piplay/radio.c $(PP_H) piplay/IPP6.h
 # the Library (22 November 2026, docs/08 item 99): the window and Now Playing (library.c), the second connection for lists
 # and covers and the UDP probe (fetch.c); its model (the pages, the queue, the server's answers) is the core's
 $(B)/pp/library.o: piplay/library.c $(PP_H)
+	$(CC) $(PP_CFLAGS) -I../emu68/src/psmac -c -o $@ $<
+$(B)/pp/eqwin.o: piplay/eqwin.c piplay/eqwin.h $(PP_H)
 	$(CC) $(PP_CFLAGS) -I../emu68/src/psmac -c -o $@ $<
 $(B)/pp/fetch.o: piplay/fetch.c $(PP_H) piplay/IPP6.h
 	$(CC) $(PP_CFLAGS) -I../emu68/src/psmac -c -o $@ $<
@@ -390,14 +397,14 @@ $(B)/pp/core/%.o: $(CORE)/%.c $(CORE_H)
 $(B)/pp/vcard.o: piplay/vcard.c piplay/vcard.h a68pc/place.h a68pc/repair.h ../emu68/src/psmac/psmac_repair.h $(PP_H) ../emu68/src/psmac/psmac_video.h
 	$(CC) $(PP_CFLAGS) -I../emu68/src/psmac -c -o $@ $<
 PP_OBJ = $(B)/crt0.o $(B)/pp/toolbox_glue.o $(B)/pp/libc.o $(B)/pp/fs.o $(B)/pp/net.o $(B)/pp/piplay.o $(B)/pp/radio.o \
-         $(B)/pp/library.o $(B)/pp/fetch.o $(B)/pp/media.o $(B)/pp/vcard.o $(PP_CORE)
+         $(B)/pp/library.o $(B)/pp/fetch.o $(B)/pp/media.o $(B)/pp/vcard.o $(B)/pp/eqwin.o $(PP_CORE)
 $(B)/piplay.elf: $(PP_OBJ) c/app.ld
 	$(LD) -T c/app.ld --emit-relocs --gc-sections --no-warn-rwx-segments -z noexecstack -o $@ $(PP_OBJ) $(LIBGCC)
 # the Finder's resources (signature, bundle, file references for the application, its MP3, AIFF and WAV
 # documents, its preferences and '****', icons: tools/mac/mkicons.py): files dropped on its icon reach it
 # as the application's files (AppParmHandle)
 $(B)/Aurora68-Play.bin: $(B)/piplay.elf ../tools/mac/elf2app.py ../tools/mac/rsrc.py $(ICONS)
-	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Play" --creator PIPY --size 640 --icons play --version 1.8.2 -o $@
+	$(PY) ../tools/mac/elf2app.py $< --name "Aurora68 Play" --creator PIPY --size 640 --icons play --version 1.9 -o $@
 
 # ---- the menu bar's extras, the clock, the WiFi and Bluetooth menus: an INIT in C (mac/wifimenu, tools/mac/elf2init.py).
 # "Aurora68 Menu Extras" since the clock came on 23 November 2026, "Aurora68 Wi-Fi & Bluetooth" before (the extension

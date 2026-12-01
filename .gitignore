@@ -176,3 +176,6 @@ mac/build/mousecp.elf
 mac/build/mousecp_traps.txt
 mac/build/kc/
 mac/build/kbdcp.elf
+mac/build/pisound.o
+mac/build/sound_icon.bin
+mac/build/pointer_test

@@ -37,6 +37,8 @@ struct a68_row {                         /* one row of a list */
 	char text[48], sub[40];              /* the name, title; the artist (an album, a track) */
 	char video[9];                       /* a track's music video (full=1&videos=1, servers of 23 November 2026 on); ""
 	                                        when it has none or the server did not say */
+	char altitle[40];                    /* a track's (or video's) album title, with full=1; "" when not said (1 December
+	                                        2026: the classic Play's Album column) */
 };
 struct a68_list {
 	struct a68_row *rows;                /* the caller's array, max rows */

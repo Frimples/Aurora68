@@ -8469,3 +8469,24 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    when the chip refuses; a log from the start would say why). The same day, the modern pointer (docs/09 "The
    pointer"; `alice_pointer.h`, `tools/pointer_test.c`, 16 checks), default on, `mac.pointer=classic` for the old way.
 
+173. **Aurora68 Play 1.9, the equaliser, and the card in Sound Out (1 December 2026).** The owner's list after a day
+   with a Bluetooth keyboard on the SE: columns in the Library, "a modern and comprehensive graphic equaliser", the
+   slider to match the system's sound, the media keys without a mapping, the arrow keys in the Library, and Aurora68
+   Sound missing from the Sound control panel. Found and done (docs/09 "Aurora68 Play 1.9", "The equaliser", "In the
+   Sound control panel", "The keyboard"): (a) the arrow keys moved the selection but drew it in the wrong window:
+   `lib_key` never set the port, `lib_click` did; (b) the slider is now the Sound control panel's level, both ways, and
+   the kernel's volume keys change that level rather than the Pi's own; (c) Play/Pause, Next, Previous and Stop are
+   counted by the kernel (`media_seq`) and Play reads them; (d) the equaliser: ten peaking biquads and a preamp on core
+   1, settings and meters through the stream block (version 3; `PSMB_STR_V_CODECS` keeps Play's FLAC check at 2), a
+   window of eleven sliders, the curve, live meters and 22 presets; (e) Aurora68 Sound registered its component without
+   an icon, and the panel's Sound Out lists only devices with one. Measured in the testbed: with Bass Booster (preamp
+   -2.5 dB) the test track's 380 Hz tone came out 1.07 dB lower in the audio dump, the figure `psmac_eq.h` gives on the
+   PC to the hundredth; the meters follow the track's spectrum; two presses of Down move the Library's selection two
+   rows; Volume Up takes the Mac's level from 3 to 4 and the stream's volume from $6D to $92. A run in which the meters
+   stayed empty was not explained (the next run, with log lines added, showed them at once); the heartbeat now prints
+   the equaliser's state and levels (`[PSMAC]   equaliser: ...`) so that a recurrence says where it stops. The testbed's
+   own trouble on the way: `tools/pinet.py` reads `net.tx` from the size it finds when it starts, so a peer started
+   before QEMU truncated the old file read the new frames from the wrong offset and nothing answered (the bench script
+   now empties both files first). Not yet tried with a keyboard: the media keys and the volume keys (QEMU has no
+   Bluetooth), and nothing yet on the SE.
+

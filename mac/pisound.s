@@ -135,14 +135,41 @@ init_start:				| the linker, and there is none (pc-relative references to it com
 	moveq	#19,%d1
 3:	move.b	(%a0)+,(%a1)+
 	dbf	%d1,3b
-	| RegisterComponent(cd, entry, global = 1, name, nil, nil)
+	| its icon and its description, in handles of the system heap too (1 December 2026, Aurora68 Sound 1.1): Sound
+	| Manager 3.0's Sound control panel lists in Sound Out only the 'sdev' components that have an icon (it draws
+	| each with its icon and name); registered with none, the card played every sound but was not in the list, and
+	| the owner could not choose it again after choosing Built-in there. The icon is the extension's own ICN#'s
+	| picture (mkicons.py 'sound', build/sound_icon.bin); a failed allocation leaves nil, as before
+	moveq	#0,%d6
+	move.l	#128,%d0
+	.short	_NewHandleSys
+	move.l	%a0,%d0
+	beq.s	4f
+	move.l	%a0,%d6
+	move.l	(%a0),%a1
+	lea	comp_icon(%pc),%a0
+	moveq	#127,%d1
+5:	move.b	(%a0)+,(%a1)+
+	dbf	%d1,5b
+4:	moveq	#0,%d7
+	moveq	#comp_info_end-comp_info,%d0
+	.short	_NewHandleSys
+	move.l	%a0,%d0
+	beq.s	4f
+	move.l	%a0,%d7
+	move.l	(%a0),%a1
+	lea	comp_info(%pc),%a0
+	moveq	#comp_info_end-comp_info-1,%d1
+5:	move.b	(%a0)+,(%a1)+
+	dbf	%d1,5b
+4:	| RegisterComponent(cd, entry, global = 1, name, info, icon)
 	subq.l	#4,%sp
 	pea	cd-comp_start(%a3)
 	pea	comp_entry-comp_start(%a3)
 	move.w	#1,-(%sp)
 	move.l	%a4,-(%sp)
-	clr.l	-(%sp)
-	clr.l	-(%sp)
+	move.l	%d7,-(%sp)
+	move.l	%d6,-(%sp)
 	moveq	#1,%d0
 	.short	_ComponentDispatch
 	move.l	(%sp)+,%d0
@@ -361,6 +388,12 @@ odev_name: .byte 13
 cd_builtin: .long 0x73646576, 0x61736320, 0x6170706C, 0x80000009, 0	| 'sdev' 'asc ' 'appl', as the Sound Manager's 'thng' says
 name_builtin: .byte 8
 	.ascii	"Built-in"
+	.even
+comp_info: .byte comp_info_end-comp_info-1	| the component's description (a Pascal string), as GetComponentInfo gives it
+	.ascii	"The Aurora68 card: the Mac's sound on the Pi's HDMI or headphone socket"
+comp_info_end:
+	.even
+comp_icon: .incbin "build/sound_icon.bin"	| 32 x 32, one bit: the extension's icon
 	.even
 
 | ---------------------------------------------------------------------------------------------

@@ -92,7 +92,8 @@ struct alice_pointer_set {
    kernel's ack_seq; and what the panel's key tester shows. A map entry: from = HID page << 16 | usage (7 keyboard,
    12 consumer); to = type << 24 | modifiers << 16 | code: type 0 the key does nothing, 1 a HID keyboard usage with
    those HID modifier bits added, 2 a Mac virtual key code (the keys a PC keyboard lacks: Power, Help, Clear...),
-   3 an action, code 1 volume up, 2 volume down, 3 mute. */
+   3 an action, code 1 volume up, 2 volume down, 3 mute (the Mac's own volume, SdVolume, since the same day's evening), 4 Aurora68
+   Play's transport, code 1 play/pause, 2 next, 3 previous, 4 stop (Play watches media_seq). */
 #define ALICE_IN_KBD_OFF        2560u
 #define ALICE_IN_KBD_MAGIC      0x41364b42u     /* 'A6KB' */
 #define ALICE_KBD_MAPS          16
@@ -106,6 +107,7 @@ struct alice_keyboard_set {
     uint32_t keys;                              /* key events since the start */
     uint32_t volume;                            /* the Pi's output level 0-16, 0x100 muted (psmac_audio.c) */
     uint32_t last_mods;                         /* the HID modifier bits held with the last key */
+    uint32_t media_seq, media_code;             /* kernel: bumped at each transport key (type 4), its code: Aurora68 Play acts */
 };
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */

@@ -317,6 +317,18 @@ config.txt with `hdmi_group=2` and `hdmi_mode=16`):
    Aurora68 Sound needs Sound Manager 3.0 or later (the "Sound Manager" extension in the Extensions
    folder on System 7.1, built into 7.5); without it the Mac's sound still reaches HDMI through the
    ASC, in 8 bits.
+
+   **In the Sound control panel** (1 December 2026). Sound Manager 3.0's Sound control panel, Sound Out, lists
+   "Aurora68 Sound Card" beside "Built-in", with the extension's icon: choose either, at once. Until this date the card
+   played every sound but was not in that list, so after choosing Built-in there the owner could not choose it again
+   ("I dont see Aurora sound as an output option in the control panel which it shuld have"). The panel opened the
+   component and asked its sample rates (its GetInfo `srav`), and showed its name under the alert sounds' volume, but
+   listed in Sound Out only the devices with an icon: Aurora68 Sound registered its component with a name and no icon.
+   It now registers an icon (the extension's own 32 by 32 picture, `build/sound_icon.bin` from `mkicons.py`) and a
+   description (`pisound.s`). Seen in the testbed (System 7.1, Sound Manager 3.0): the card in the list and chosen;
+   Built-in, then the card again, each taken (Built-in shows 22.254 kHz, 8 bit, mono; the card 44.100 kHz, 16 bit,
+   stereo). At every start Aurora68 Sound still makes the card the output device; to keep Built-in, take the extension
+   out of Extensions.
 6. **The first start**: Aurora68 Screen Setup finds two screens with no arrangement, writes one (the SE's screen main,
    HDMI to its right, top-aligned) and restarts the Mac once. From the second start both screens come up.
 7. **Monitors** (control panel): drag the two monitors where they stand on the desk, move the menu bar to
@@ -1333,6 +1345,66 @@ Both programs do it at every turn of their event loop, in the background too, wi
 how they are used. With a kernel8.img older than this (the card's block version 3) there are no requests and nothing is
 done; an older Play or Video with the new kernel simply leaves the requests unanswered, as before.
 
+### Aurora68 Play 1.9: columns, an equaliser, the Mac's volume, media keys (1 December 2026)
+Four wishes of the owner's, after using 1.8.2 on the SE with a Bluetooth keyboard: "more columns, Song, Artist etc.",
+"a modern and comprehensive graphic equaliser window", "the sound slider needs to match the system sound", Play
+working with a keyboard's media keys "without keyboard mappings", and "up/down arrow keys don't seem to work in that
+player library window".
+
+*Columns* (`library.c`, `columns`, `draw_cols_head`). The lists of songs (an album's tracks, an artist's songs, Up
+Next) are drawn in columns under a strip of headings: #, Song, Artist, Album, Time. An album's tracks leave out Album
+(the album heads them), an artist's songs leave out Artist; Up Next has all four, and a window narrower than about 420
+pixels drops Album first. The album's title comes with the songs when Play asks with `full=1` (the core's `struct
+a68_row` has `altitle` since this version, filled from the server's `album_title`); a queued song keeps it (`struct
+qitem`'s `altitle`), and the queue's own request now always asks with the links (the server's answer was too long
+without them only once, and Play asks again without them then, as before).
+
+*Arrow keys.* `lib_key` drew the new selection without setting the port: the redraw went to whichever window Play had
+drawn in last, mostly the player window's clock, and the Library's selection moved unseen (the next update showed it).
+`lib_click` had always set the port, which is why clicks worked. Seen in the testbed before and after: two presses of
+the down arrow move the selection from the first track to the third.
+
+*The Mac's volume* (`piplay.c`, `set_volume`, `vol_poll`, `change_volume`). The slider is the Sound control panel's
+level (SdVolume, low memory $260, bits 0-2, and its parameter-RAM image SPVolCtl, $208), shown as 0-100; moving it sets
+both bytes, and a change made elsewhere (the Sound control panel, a keyboard's volume keys) moves the slider. The stream
+plays at that level alone: until 1.8.2 the slider multiplied the panel's level and the two never agreed. The kernel's
+volume keys (docs/09 "The keyboard") now change the same two bytes instead of the Pi's own output level, so the Sound
+control panel, the menu-bar's volume and Play all show one volume.
+
+*Media keys* (`media_poll`). Play/Pause, Next Track, Previous Track and Stop on a keyboard on the Pi (HID Consumer
+$CD, $B5, $B6, $B7) are counted by the kernel in the keyboard block (`media_seq`, `media_code`, version 2 of `struct
+alice_keyboard_set`) whatever Aurora68 Keyboard maps, and Play reads them at every turn of its event loop, in front or
+behind: play/pause, next, previous, stop. A key pressed before Play started is not taken. No mapping is needed; the
+Keyboard panel can still give the same actions to other keys (its Play/Pause, Next, Previous and Stop choices).
+
+### The equaliser (Aurora68 Play 1.9, 1 December 2026)
+Controls > Equaliser... (Command-E) opens a window with eleven sliders: a preamp and ten bands an octave apart, 32 Hz
+to 16 kHz, each from -12 to +12 dB in half decibels. Behind the sliders the curve through the bands is drawn, beside
+each band a meter of its level after the equaliser (green, yellow above -12 dB of full scale, red above -3 dB, with the
+peak held for a second; black on a one-bit screen), and above them an On box, a Preset pop-up and Flat. The presets are
+the usual kinds (Acoustic, Bass Booster, Bass Reducer, Classical, Dance, Deep, Electronic, Hip-Hop, Jazz, Latin,
+Loudness, Lounge, Piano, Pop, R&B, Rock, Small Speakers, Spoken Word, Treble Booster, Treble Reducer, Vocal Booster),
+with Aurora68's own figures; choosing one turns the equaliser on and sets the preamp to half the highest boost below
+0 dB, so that the boost does not clip. A slider moved by hand makes the preset Manual. A slider is dragged (it is heard
+as it moves: every step goes to the card), or chosen with Left and Right (Tab, Shift-Tab) and moved with Up and Down;
+0 or a double-click puts it back to 0 dB. The settings and the window's place are kept in Play's preferences (a fourth
+tail, `PL19`; older Plays read their own parts as before), and the window opens again at the next start if it was open.
+The window is 470 by 222 pixels, so it fits the SE's screen; on a one-bit screen it is drawn in black and white
+(Color QuickDraw would make every grey black there), in colour on a screen of 4 bits or more.
+
+The work is done on the Pi (`emu68/src/psmac/psmac_eq.h`, called from `mix_frame` in `psmac_audio.c` on core 1): ten
+peaking biquads (the Audio EQ Cookbook's, Q 1.41) in transposed direct form II, in double precision, at the output's
+rate (48 or 44.1 kHz), on Play's stream and the video decoder card's sound; the Sound Manager's sound (alert sounds,
+games) is left alone. A band at 0 dB costs nothing; ten bands, both channels, take about a million multiply-adds a
+second, nothing to a Cortex-A53 core. The meters are ten band-pass filters on the equaliser's output, read by the Mac
+about twenty times a second, only while the window is shown (`PSMB_EQ_METERS`). The settings travel in the stream
+block (`struct psmb_stream`, version 3: `eq_seq`, `eq_flags`, `eq_pre`, `eq_gain[]` from the Mac, `eq_done` and
+`eq_level[]` from the Pi); a kernel8.img older than this has no equaliser, and the window says so and stays still.
+The kernel has no maths library, so the coefficients' sine, cosine and powers of ten are short series of its own;
+`tools/eq_test.c` checks them and the filters against the C library on the PC (a band at +12 dB raises its own
+frequency by 12.0 dB and leaves a decade away within 0.1 dB; the preamp; off; a 16 kHz band at 44.1 kHz stays stable;
+the meters; 11 checks). On a Mac reset the equaliser goes off until Play says again.
+
 ## The WiFi in the testbed: a radio that exists only in software
 QEMU's raspi3b has no WiFi chip (no SDIO function, no firmware to load), so the real driver in
 `alice_net.c` can only report "off" there, and until 16 November the WiFi unit, Aurora68 Wi-Fi and the
@@ -1598,13 +1670,18 @@ Mac: the Aurora68 Mouse control panel, below.
 Consumer Control report, which the host now reads beside the keyboard report (`kb_parse` and `con_decode` in
 `bt/btle.c`: an array of usages, or one-bit variables with their usages; `tools/bt_test.c` checks both shapes). Each
 press and release goes to `psmac_consumer_key` (`alice_psmac.c`). Volume Up, Volume Down and Mute (the Consumer page's
-$E9, $EA, $E2, and the keyboard page's $80, $81, $7F) change the Pi's own output by default: 16 steps on a square law
-and mute, HDMI and the jack only (`psmac_audio_master_set`, `psmac_audio.c`); the SE's speaker keeps the Mac's volume.
+$E9, $EA, $E2, and the keyboard page's $80, $81, $7F) change the Mac's own volume by default, the Sound control panel's
+level 0-7 (SdVolume at $260 and SPVolCtl at $208, bits 0-2; mute remembers the level and puts it back), so the panel,
+Aurora68 Play's slider and the keys agree (Play 1.9). The first version (the same morning) changed the Pi's own output
+level instead, 16 steps that nothing on the Mac showed. Play/Pause, Next Track, Previous Track and Stop ($CD, $B5,
+$B6, $B7) are Aurora68 Play's by default: the kernel counts them in the keyboard block (`media_seq`, `media_code`) and
+Play reads them, with no mapping needed.
 
 *The map* (`kbd_map`, `alice_psmac.c`; `struct alice_keyboard_set` at window + $51A00, `alice_psmac.h`). Up to 16
 entries from a HID page and usage to a target: nothing, a HID key with modifiers added (so Print Screen can be
 Command-Shift-3, or Caps Lock a Control key: a target of modifiers alone), a Mac virtual key code sent as
-`ALICE_IN_MACKEY` (Power $7F, Help $72, Clear $47, F13-F15), or an action (volume up, down, mute). A key mapped to a
+`ALICE_IN_MACKEY` (Power $7F, Help $72, Clear $47, F13-F15), an action (volume up, down, mute), or one of Aurora68
+Play's (play/pause, next, previous, stop: target type 4). A key mapped to a
 plain key repeats as that key; a combination does not. Option and Command can be swapped for a keyboard with a Mac
 layout (the flag behind `mac.altcmd=1`). The kernel keeps the map in `aurora68-keyboard.txt` on the card (`swap=0
 map=00070048:0200007f`, hex) and applies a change from the panel at once. Every key from a keyboard on the Pi is
@@ -1614,11 +1691,20 @@ alone as its usage $E0-$E7) for the panel's tester and its capture.
 *Aurora68 Keyboard* (`mac/kbdcp/kbdcp.c`, a `cdev` with `mac/mousecp/entry.s`; `elf2cdev.py --panel keyboard`). Three
 pages behind a tab bar, drawn and hit-tested in two user items: Key Tester (an Apple Extended Keyboard II drawn small,
 each key inverted while the Mac's KeyMap holds it, so the SE's own keyboard shows too; the last key from the Pi by name,
-source and HID code and what it does now; a meter of the Pi's volume), Key Map (the list; Add asks for the key, then
-offers another key or combination, Vol +, Vol -, Mute, Power, Help, Clear, F13-F15 or nothing; Remove; Defaults; Swap
-Option and Command), Mac Keys (each special Mac key and the PC key that gives it, a row lit while held). Checked in
+source and HID code and what it does now; a meter of the Mac's volume, 0-7), Key Map (the list; Add asks for the key,
+then offers another key or combination, Vol +, Vol -, Mute, Power, Help, Clear, F13-F15, Play/Pause, Next, Previous,
+Stop or nothing; Remove; Defaults; Swap Option and Command), Mac Keys (each special Mac key and the PC key that gives it, a row lit while held). Checked in
 QEMU: the three pages draw, the tabs switch, Add enters its capture; QEMU has no keyboard on the Pi, so the capture,
 the choices and the kernel's map are not yet tried with a key pressed.
+
+*Left and right modifiers.* The owner: the tester "doesn't differentiate between the left ctrl/opt/command keys". Mac
+OS does not either: both Shift keys give one key code ($38), both Options one ($3A), both Controls one ($3B), both
+Commands one ($37). The Apple Extended Keyboard's right-hand codes ($3C, $3D, $3E) come only from an ADB keyboard
+switched to its other mode (register 3's handler 3), which System 6 and 7 never do, so no program sees the side, and
+`.PiInput` sends the left codes for both. The tester lights the right key now for a keyboard on the Pi: the kernel
+records the raw HID modifier byte with every key and modifier change (`last_mods`: bits 0-3 the left Control, Shift,
+Alt, GUI, bits 4-7 the right ones, before the map; with Swap the Alt key is the Mac's Command), and the panel lights the
+side that byte says (`mod_lit`, `kbdcp.c`); for the SE's own keyboard it lights the left key as before.
 
 **The scroll wheel (1 December 2026).** System 6 and 7 have no wheel events and `.PiInput` drops `ALICE_IN_WHEEL`,
 so the kernel turns each notch into keys before the ring (`pt_mouse_extra`, `alice_psmac.c`): the up or down arrow three

@@ -83,6 +83,7 @@
 #include "devices.h"
 #include "vcard.h"
 #include "screens.h"
+#include "eqwin.h"
 
 /* piplay/fs.s */
 short mac_PBRead(ParamBlock *pb), mac_PBGetEOF(ParamBlock *pb), mac_PBHOpen(ParamBlock *pb), mac_PBHCreate(ParamBlock *pb),
@@ -434,12 +435,19 @@ int pi_command(unsigned long c)
 		if (LM_TICKS - t0 > 180) { pi_log("the card did not answer a command in three seconds"); return 0; }
 	return 1;
 }
+/* The slider is the Mac's own volume (1.9, 1 December 2026; the owner: "the sound slider needs to match the system
+   sound"): SdVolume ($260, bits 0-2) and its parameter-RAM image SPVolCtl ($208), the level the Sound control panel sets,
+   0-7, which the slider shows as 0-100. Moving the slider sets them; a change from the Sound control panel or from a
+   keyboard's volume keys (the kernel writes the same two bytes) moves the slider (vol_poll). The sound plays at that
+   level and nothing else: until 1.8.2 the slider multiplied the panel's level, and the two never agreed. */
+static int sys_level(void) { return *(volatile unsigned char *)0x260 & 7; }
+static int seen_level = -1;
 static void set_volume(void)
 {
-	unsigned long panel = *(volatile unsigned char *)0x260 & 7;     /* SdVolume: the Sound control panel's level, 0-7 */
-	unsigned long v = (unsigned long)vol * 256 / 100 * (panel ? panel : 7) / 7;
+	unsigned long level = (unsigned long)sys_level();
+	unsigned long v = level * 256 / 7;
 	if (ps) ps->volume = v << 16 | v;
-	vc_volume((int)(vol * (panel ? panel : 7) / 7));   /* a video's sound, on the video decoder card */
+	vc_volume((int)(level * 100 / 7));         /* a video's sound, on the video decoder card */
 }
 /* one piece of the file into the ring: 2 if it wrote some, 1 if more remains but the ring is full
    (the Pi's buffer is), 0 at the end */
@@ -499,7 +507,7 @@ static void start_at(unsigned long ms)
 	unsigned long start_ms = 0;
 	if (!file_open) return;
 	stop_stream();
-	if (is_media() && ps->version < PSMB_STR_VERSION) {
+	if (is_media() && ps->version < PSMB_STR_V_CODECS) {
 		say_error("The sound card's software is too old for FLAC, Ogg and Apple Lossless files. "
 		          "Copy the new kernel8.img of this release to the Pi's card.");
 		state = S_STOPPED;
@@ -581,7 +589,8 @@ static int showing_radio;                            /* the window is the radio'
 static int radio_url_item, radio_add_item, radio_net_item;   /* Open URL..., Add Default Stations, Connect By in the Radio menu */
 enum { F_OPEN = 1, F_CLOSE, F_QUIT = 4 };
 enum { C_PLAY = 1, C_STOP, C_PREV = 4, C_NEXT, C_LOUDER = 7, C_SOFTER, C_SHOWV = 10,   /* Show Video (1.6) */
-       C_NORMAL, C_DOUBLE, C_FILL, C_QUALITY, C_INSTEAD = 16 };                          /* 1.7; Video Quality 1.8.1 */
+       C_NORMAL, C_DOUBLE, C_FILL, C_QUALITY, C_INSTEAD = 16,                            /* 1.7; Video Quality 1.8.1 */
+       C_EQ = 18 };                                                                       /* Equaliser... (1.9) */
 /* Controls > Video Quality (1.8.1): the stream's width on the HDMI screen (the SE's screen keeps 320) */
 enum { Q_AUTO = 1, Q_320 = 3, Q_480, Q_640, Q_960 };
 static const int q_width[] = { 0, 0, 0, 320, 480, 640, 960 };
@@ -841,7 +850,7 @@ static void fix_menus(void)
 {
 	int da = FrontWindow() != win, i;
 	for (i = 1; i <= 6; i++) enable(m_edit, i, da && i != 2);
-	enable(m_file, F_CLOSE, shown);
+	enable(m_file, F_CLOSE, shown || (eqw_shown() && FrontWindow() == eqw_window()));
 	SetItem(m_ctl, C_PLAY, pstr(pbuf, playing_now() ? "Pause" : "Play"));
 	enable(m_ctl, C_PLAY, shown && (file_open || showing_radio || lib_active()));
 	enable(m_ctl, C_STOP, can_stop_now());
@@ -977,7 +986,7 @@ void say_error(const char *text)
 }
 static void about(void)
 {
-	message_box("Aurora68 Play 1.8.2 for the Aurora68 card.\r"
+	message_box("Aurora68 Play 1.9 for the Aurora68 card.\r"
 	            "Plays MP3, FLAC, Ogg Vorbis and Apple Lossless (.m4a) files, AIFF and WAV files that are not compressed, "
 	            "internet radio (plain http:// MP3 streams through MacTCP or Riptide), and the music and music videos of an "
 	            "Aurora68 music server, which it finds on the network by itself: Library > Show Library. The Pi decodes them "
@@ -1108,9 +1117,42 @@ static void change_volume(int v)
 {
 	if (v < 0) v = 0;
 	if (v > 100) v = 100;
-	vol = v;
+	int level = (v * 7 + 50) / 100;
+	if (level == sys_level() && v != vol) level += v > vol ? (level < 7) : -(level > 0);   /* a small step still moves it */
+	volatile unsigned char *sd = (volatile unsigned char *)0x260, *pr = (volatile unsigned char *)0x208;
+	*sd = (unsigned char)((*sd & 0xF8) | level);
+	*pr = (unsigned char)((*pr & 0xF8) | level);
+	seen_level = level;
+	vol = level * 100 / 7;
 	SetCtlValue(vol_bar, vol);
 	set_volume();
+}
+static void vol_poll(void)                       /* the Sound control panel or the volume keys changed it */
+{
+	int level = sys_level();
+	if (level == seen_level) return;
+	seen_level = level;
+	vol = level * 100 / 7;
+	if (vol_bar) SetCtlValue(vol_bar, vol);
+	set_volume();
+}
+/* Media keys (1.9): a keyboard's Play/Pause, Next, Previous and Stop, which the kernel counts in the input page
+   (struct alice_keyboard_set, alice_psmac.h: media_seq at +316, media_code at +320) whatever Aurora68 Keyboard maps */
+static unsigned long media_seen;
+static int media_ready;
+static void media_poll(void)
+{
+	if (!win_base) return;
+	volatile unsigned long *k = (volatile unsigned long *)(win_base + 0x51000 + 2560);
+	if (k[0] != 0x41364b42UL || k[1] < 2) return;     /* 'A6KB' version 2: an older kernel has no transport keys */
+	unsigned long seq = k[316 / 4], code = k[320 / 4];
+	if (!media_ready) { media_ready = 1; media_seen = seq; return; }   /* what came before Play started is not for it */
+	if (seq == media_seen) return;
+	media_seen = seq;
+	if (code == 1) play_pause();
+	else if (code == 2 && lib_active()) { lib_skip(1); fix_buttons(); }
+	else if (code == 3 && lib_active()) { lib_skip(-1); fix_buttons(); }
+	else if (code == 4) stop();
 }
 void c_ctl_action(void *ctl, int part)
 {
@@ -1450,7 +1492,7 @@ static void setup_menus(void)
 	InsertMenu(m_edit, 0);
 	m_ctl = NewMenu(M_CTL, pstr(pbuf, "Controls"));
 	AppendMenu(m_ctl, pstr(pbuf, "Play/P;Stop/.;(-;Previous Track;Next Track;(-;Volume Up/];Volume Down/[;(-;Show Video;"
-	                        "Normal Size/1;Double Size/2;Fill Screen/3;Video Quality;(-;Play Videos Instead of Songs"));
+	                        "Normal Size/1;Double Size/2;Fill Screen/3;Video Quality;(-;Play Videos Instead of Songs;(-;Equaliser\xC9/E"));
 	SetItemCmd(m_ctl, C_QUALITY, 0x1B);
 	SetItemMark(m_ctl, C_QUALITY, M_QUAL);
 	InsertMenu(m_ctl, 0);
@@ -1491,7 +1533,7 @@ static void do_menu(long mr)
 		else { GetItem(m_apple, item, pbuf); OpenDeskAcc(pbuf); SetPort(win); }
 	} else if (id == M_FILE) {
 		if (item == F_OPEN) open_file();
-		else if (item == F_CLOSE) close_window();
+		else if (item == F_CLOSE) { if (eqw_shown() && FrontWindow() == eqw_window()) eqw_close(); else close_window(); }
 		else if (item == F_QUIT) quit = 1;
 	} else if (id == M_EDIT) {
 		SystemEdit(item - 1);
@@ -1505,6 +1547,7 @@ static void do_menu(long mr)
 		else if (item == C_NEXT) { lib_skip(1); fix_buttons(); }
 		else if (item >= C_NORMAL && item <= C_FILL) vc_set_zoom(item - C_NORMAL);
 		else if (item == C_INSTEAD) lib_toggle_instead();
+		else if (item == C_EQ) eqw_show();
 	} else if (id == M_LIB) {
 		switch (item) {
 		case LB_SHOW: lib_show(); break;
@@ -1588,10 +1631,14 @@ struct prefs { unsigned long magic; short version; Rect r; short vol; short pad;
                 struct place18 { Rect desk, player, lib; } places[4];
                 /* the third tail (1.8.1, docs/08 item 127), marked PL81: Video Quality (0 Automatic, or a width). 1.8 reads
                    as much as it knows and gets all it asked for, so it still takes its own tail */
-                unsigned long ext3_magic; short vquality; short pad5; };
+                unsigned long ext3_magic; short vquality; short pad5;
+                /* the fourth tail (1.9, 1 December 2026), marked PL19: the equaliser. 1.8.1 reads as much as it knows */
+                unsigned long ext4_magic; struct eq_prefs eq; };
 #define PREFS_V3_SIZE ((long)__builtin_offsetof(struct prefs, ext_magic))
 #define PREFS_V17_SIZE ((long)__builtin_offsetof(struct prefs, ext2_magic))
 #define PREFS_V18_SIZE ((long)__builtin_offsetof(struct prefs, ext3_magic))
+#define PREFS_V181_SIZE ((long)__builtin_offsetof(struct prefs, ext4_magic))
+#define PREF_EXT4_MAGIC TYPE('P', 'L', '1', '9')
 #define PREF_EXT3_MAGIC TYPE('P', 'L', '8', '1')
 #define PREF_EXT2_MAGIC TYPE('P', 'L', '1', '8')
 #define PREFS_V2_SIZE (PREFS_V3_SIZE - 20)
@@ -1645,7 +1692,10 @@ static int load_prefs(struct prefs *p)
 	if (p->version == 2 && pb.u.io.ioActCount == PREFS_V2_SIZE) { memset(p->dev_id, 0, sizeof p->dev_id); p->ext_magic = 0; return 1; }
 	if (p->version != 3) return 0;
 	if (pb.u.io.ioActCount == sizeof *p && p->ext_magic == PREF_EXT_MAGIC && p->ext2_magic == PREF_EXT2_MAGIC &&
-	    p->ext3_magic == PREF_EXT3_MAGIC) return 1;
+	    p->ext3_magic == PREF_EXT3_MAGIC && p->ext4_magic == PREF_EXT4_MAGIC) return 1;
+	p->ext4_magic = 0;
+	if (pb.u.io.ioActCount >= PREFS_V181_SIZE && p->ext_magic == PREF_EXT_MAGIC && p->ext2_magic == PREF_EXT2_MAGIC &&
+	    p->ext3_magic == PREF_EXT3_MAGIC) return 1;  /* 1.8.1's */
 	p->ext3_magic = 0;
 	if (pb.u.io.ioActCount >= PREFS_V18_SIZE && p->ext_magic == PREF_EXT_MAGIC && p->ext2_magic == PREF_EXT2_MAGIC) return 1;   /* 1.8's */
 	p->ext2_magic = 0;
@@ -1675,6 +1725,8 @@ static void save_prefs(void)
 	p.vcustom = vc_custom_w();
 	p.ext3_magic = PREF_EXT3_MAGIC;
 	p.vquality = (short)vc_quality();
+	p.ext4_magic = PREF_EXT4_MAGIC;
+	eqw_get_prefs(&p.eq);
 	lib_get_addrs(&p.addrs);
 	{   /* this arrangement of screens first, the others kept after it (from the file as it was read at the start) */
 		Rect desk = *RGN_BBOX(LM_GRAYRGN);
@@ -1760,6 +1812,7 @@ static void mouse_down(EventRecord *ev)
 		if (w == win && TrackGoAway(w, pt_long(ev->where))) close_window();
 		else if (w == lib_window() && TrackGoAway(w, pt_long(ev->where))) lib_close();
 		else if (w && w == vc_window() && TrackGoAway(w, pt_long(ev->where))) vc_window_hide();
+		else if (w && w == eqw_window() && TrackGoAway(w, pt_long(ev->where))) eqw_close();
 		break;
 	case inGrow:
 		if (w && w == vc_window()) vc_grow(pt_long(ev->where));   /* the video: its shape kept (1.8) */
@@ -1805,6 +1858,7 @@ static void mouse_down(EventRecord *ev)
 		else if (w == win) content_click(ev);
 		else if (w == lib_window()) lib_click(ev);
 		else if (w && w == vc_window()) { play_pause(); fix_buttons(); }   /* a click in the picture: play or pause */
+		else if (w && w == eqw_window()) eqw_click(ev);
 		break;
 	}
 }
@@ -1819,6 +1873,7 @@ static void key_down(EventRecord *ev)
 		return;
 	}
 	if (FrontWindow() == lib_window() && lib_window()) { lib_key(ev); fix_buttons(); return; }
+	if (eqw_window() && FrontWindow() == eqw_window()) { eqw_key(ev); return; }
 	if (c == 0x1C && lib_active()) { lib_skip(-1); fix_buttons(); return; }   /* left and right arrows: the queue */
 	if (c == 0x1D && lib_active()) { lib_skip(1); fix_buttons(); return; }
 	if (c == ' ' && (FrontWindow() == win || (vc_window() && FrontWindow() == vc_window()))) play_pause();
@@ -1919,7 +1974,7 @@ int main(void)
 	struct prefs pr;
 	int have_prefs = load_prefs(&pr);
 	if (have_prefs) {
-		if (pr.vol >= 0 && pr.vol <= 100) vol = pr.vol;
+		(void)pr.vol;                            /* 1.9: the slider is the Mac's volume, not a level of its own (set_volume) */
 		net_prefer = pr.net == 4 ? 4 : 6;
 		if (pr.ext2_magic == PREF_EXT2_MAGIC) {      /* 1.8: Connect By's three choices; the places for these screens */
 			Rect desk = *RGN_BBOX(LM_GRAYRGN);
@@ -1956,6 +2011,7 @@ int main(void)
 	Rect r1 = { 76, 10, 96, 80 }, r2 = { 76, 90, 96, 160 }, r3 = { 78, 230, 94, 316 };
 	play_btn = NewControl(win, &r1, pstr(pbuf, "Play"), 1, 0, 0, 1, pushButProc, 0);
 	stop_btn = NewControl(win, &r2, pstr(pbuf, "Stop"), 1, 0, 0, 1, pushButProc, 0);
+	vol = sys_level() * 100 / 7; seen_level = sys_level();
 	vol_bar = NewControl(win, &r3, pstr(pbuf, ""), 1, vol, 0, 100, scrollBarProc, 0);
 	Rect r4 = { 76, 132, 96, 162 }, r5 = { 76, 168, 96, 198 };
 	prev_btn = NewControl(win, &r4, pstr(pbuf, "<<"), 0, 0, 0, 1, pushButProc, 0);
@@ -1985,6 +2041,9 @@ int main(void)
 		if (!ps || !ps->out_kind || !iobuf) return 0;
 	}
 
+	if (have_prefs && pr.ext_magic == PREF_EXT_MAGIC && pr.ext4_magic == PREF_EXT4_MAGIC) eqw_set_prefs(&pr.eq);
+	eqw_init(colour);                             /* the equaliser's settings to the card (1.9) */
+	if (have_prefs && pr.ext4_magic == PREF_EXT4_MAGIC && pr.eq.shown) eqw_show();
 	radio_init();
 	vc_init();                                  /* the Aurora68 Video Decoder card: videos shown (1.6), else their sound */
 	set_volume();
@@ -2016,9 +2075,11 @@ int main(void)
 	unsigned long loop_t;
 	while (!quit) {
 		loop_t = LM_TICKS;
+		vol_poll();
+		media_poll();
 		int more = state == S_PLAYING && more_to_send() && PSMB_STR_SIZE - (ps->head - ps->tail) >= 4096;
 		long sleep = more || (fetch.st != FS_IDLE && fetch.st != FS_DONE && fetch.st != FS_FAILED) ? 0 :
-		             state == S_PLAYING || radio.st != RS_OFF || disc.st == D_WAIT ? 6 : 30;
+		             eqw_wants_time() ? 2 : state == S_PLAYING || radio.st != RS_OFF || disc.st == D_WAIT ? 6 : 30;
 		if (WaitNextEvent(everyEvent, &ev, sleep, 0)) {
 			switch (ev.what) {
 			case diskEvt: disk_event(&ev); break;
@@ -2028,17 +2089,20 @@ int main(void)
 				if ((void *)ev.message == win) { BeginUpdate(win); redraw_all(); EndUpdate(win); }
 				else if (lib_window() && (void *)ev.message == lib_window()) { BeginUpdate((void *)ev.message); lib_update(); EndUpdate((void *)ev.message); }
 				else if (vc_window() && (void *)ev.message == vc_window()) { BeginUpdate((void *)ev.message); vc_update(); EndUpdate((void *)ev.message); }
+				else if (eqw_window() && (void *)ev.message == eqw_window()) { BeginUpdate((void *)ev.message); eqw_update(); EndUpdate((void *)ev.message); }
 				break;
 			case activateEvt:
 				if ((void *)ev.message == win) activate(ev.modifiers & activeFlag);
 				else if (lib_window() && (void *)ev.message == lib_window()) lib_activate(ev.modifiers & activeFlag);
 				else if (vc_window() && (void *)ev.message == vc_window()) vc_activate(ev.modifiers & activeFlag);
+				else if (eqw_window() && (void *)ev.message == eqw_window()) eqw_activate(ev.modifiers & activeFlag);
 				break;
 			case osEvt:
 				if (((unsigned long)ev.message >> 24) == suspendResumeMessage) {
 					fg = ev.message & resumeFlag;
 					activate(fg);
 					if (lib_window()) lib_activate(fg && FrontWindow() == lib_window());
+					if (eqw_window()) eqw_activate(fg && FrontWindow() == eqw_window());
 					if (fg && stations_check()) build_radio_menu();   /* back from TeachText, perhaps */
 				}
 				break;
@@ -2059,6 +2123,7 @@ int main(void)
 		radio_poll();
 		lib_poll();
 		vc_poll(fg);                            /* the video's place and whether it may be drawn */
+		eqw_poll();                             /* the equaliser's meters (1.9) */
 		watch();
 		{   /* 1.8 (docs/08 item 124): a pass of the loop that took seconds (a control tracked, a menu held, a dialog up,
 			   or other programs that gave no time): said in the log with the stream's state, so that a lock-up on the

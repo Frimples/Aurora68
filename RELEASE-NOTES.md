@@ -14,10 +14,20 @@
   held), a key map (any key can become another key or a combination such as Command-Shift-3, a Mac key a PC keyboard
   lacks such as Power or Help, or a volume key; Option and Command can be swapped), and a page of the Mac's special keys
   and the PC keys that give them. Kept on the SD card (`aurora68-keyboard.txt`). Mac programs and kernel.
-- **Media keys.** A Bluetooth keyboard's volume keys, mute and knob change the volume of the Pi's HDMI and headphone
-  output; play and the other media keys can be mapped in Aurora68 Keyboard. Kernel.
+- **Media keys.** A Bluetooth keyboard's volume keys, mute and knob change the Mac's volume; play/pause, next,
+  previous and stop control Aurora68 Play; any of them can be mapped in Aurora68 Keyboard. Kernel.
 - **The scroll wheel scrolls.** Each notch of a Bluetooth mouse's wheel becomes three presses of the up or down arrow
   key (or Page Up / Page Down, or nothing: Aurora68 Mouse, `mac.wheel=`); a tilt wheel gives left and right. Kernel.
+- **Aurora68 Play 1.9.** The Library's song lists in columns (#, Song, Artist, Album, Time); the arrow keys move the
+  Library's selection again; the volume slider is the Mac's own volume (the Sound control panel's and the keyboard's
+  volume keys); a keyboard's Play/Pause, Next, Previous and Stop keys work without any mapping; and Controls >
+  Equaliser... (Command-E): ten bands and a preamp done on the Pi, with the curve, live level meters and 22 presets,
+  kept with Play's settings. Mac programs and kernel (the equaliser needs this kernel8.img).
+- **Aurora68 Sound in the Sound control panel.** "Aurora68 Sound Card" is listed in Sound Out next to Built-in, so it
+  can be chosen again after choosing Built-in. Mac programs.
+- **Media and volume keys change the Mac's volume** (the Sound control panel's level, so the panel, Play and the keys
+  agree) instead of the Pi's own output level. Aurora68 Keyboard shows that level and lights the left or right
+  Shift, Control, Option and Command key of a keyboard on the Pi. Kernel and Mac programs.
 - **Bluetooth keyboards connect during the WiFi's start-up** (docs/08 item 172b). While the WiFi joins and gets its
   address, Bluetooth now keeps listening at 4.7 % of the radio instead of stopping for 10 s each time, so a keyboard
   switched on with the SE connects in under a second rather than after 10 to 20 s. Kernel.

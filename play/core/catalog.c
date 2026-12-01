@@ -69,11 +69,13 @@ int a68_list_load(struct a68_list *l, char *body, long len)
 				a68_copy(w->text, v.title, sizeof w->text); a68_copy(w->sub, v.artist, sizeof w->sub);
 				w->secs = v.secs; a68_copy(w->album, v.album, sizeof w->album);
 				w->vw = (unsigned short)(v.width > 0xFFFF ? 0 : v.width); w->vh = (unsigned short)(v.height > 0xFFFF ? 0 : v.height);
+				a68_copy(w->altitle, v.full && v.album_title ? v.album_title : "", sizeof w->altitle);
 			} else {
 				w->kind = 'T'; a68_copy(w->id, t.id, sizeof w->id); w->num = (unsigned short)t.number;
 				a68_copy(w->text, t.title, sizeof w->text); a68_copy(w->sub, t.artist, sizeof w->sub);
 				w->secs = t.secs; a68_copy(w->album, t.album, sizeof w->album);
 				a68_copy(w->video, t.video ? t.video : "", sizeof w->video);   /* its music video, if the server says */
+				a68_copy(w->altitle, t.full && t.album_title ? t.album_title : "", sizeof w->altitle);
 			}
 		} else if (l->kind == A68_V_VIDEOS || l->kind == A68_V_ARTVIDEOS) {
 			struct a68_video v;

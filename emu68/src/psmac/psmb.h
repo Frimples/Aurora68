@@ -398,7 +398,12 @@ struct psmb_dispinfo {
 /* version 2 (22 November 2026, docs/08 item 105): FLAC, Ogg Vorbis and ALAC (formats 3-5), start_ms (where the
    bytes start in the file's time: a seek), and pos_ms counts from start_ms. A version-1 card answers formats
    3-5 with PSMB_STR_E_FORMAT, so the Mac checks the version first and says the card's software is too old. */
-#define PSMB_STR_VERSION     2u
+#define PSMB_STR_VERSION     3u
+#define PSMB_STR_V_CODECS    2u              /* FLAC, Ogg, ALAC and start_ms */
+#define PSMB_STR_V_EQ        3u              /* the equaliser (1 December 2026, docs/09 "The equaliser"): eq_* */
+#define PSMB_EQ_BANDS        10u             /* 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz */
+#define PSMB_EQ_ON           1u              /* eq_flags: the filters and the preamp apply */
+#define PSMB_EQ_METERS       2u              /* eq_flags: eq_level is kept up to date (the window is open) */
 struct psmb_stream {
     uint32_t magic, version;                 /* Pi: 'A68P', PSMB_STR_VERSION */
     uint32_t size, data_off;                 /* Pi: PSMB_STR_SIZE, PSMB_OFF_STRRING */
@@ -417,7 +422,10 @@ struct psmb_stream {
     uint32_t skipped;                        /* Pi: bytes that were no audio (tags, damage) */
     uint32_t underruns;                      /* Pi: output frames the stream did not have while it played */
     uint32_t load;                           /* Pi: core 1's time in the decoder, per mille, over the last second */
-    uint32_t pad0[10];
+    uint8_t  eq_level[12];                   /* Pi (version 3): each band's level after the equaliser, 0 (-60 dB) to 255
+                                                (full scale), with PSMB_EQ_METERS; bands 10 and 11 unused */
+    uint32_t eq_done;                        /* Pi (version 3): the eq_seq last taken */
+    uint32_t pad0[6];
     uint32_t cmd_seq, cmd;                   /* Mac (from +0x80): cmd, then cmd_seq + 1 */
     uint32_t head;                           /* Mac: bytes written into the ring */
     uint32_t eof;                            /* Mac: 1 once the last byte is in the ring */
@@ -429,7 +437,11 @@ struct psmb_stream {
     char     title[128];                     /* Mac: what is playing, Mac Roman, NUL-terminated: the ID3 title, the
                                                 file's name, or later an internet radio station's "now playing" */
     uint32_t start_ms;                       /* Mac (version 2): the file's time at the first byte sent, read at START */
-    uint32_t pad1[19];
+    uint32_t eq_seq;                         /* Mac (version 3): +1 after writing the equaliser's settings */
+    uint32_t eq_flags;                       /* Mac: PSMB_EQ_* */
+    int32_t  eq_pre;                         /* Mac: the preamp, tenths of a dB, -120..120 */
+    int8_t   eq_gain[12];                    /* Mac: each band, tenths of a dB, -120..120 */
+    uint32_t pad1[13];
 };
 
 /* ---- the Aurora68 Agent: files and programs for the remote control (21 November 2026, docs/13 "Files and applications") ----
