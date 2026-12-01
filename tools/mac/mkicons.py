@@ -711,6 +711,37 @@ def g_bluetooth(n):
     return draw
 
 
+def g_mouse(n):
+    """a mouse with its cable, moving: the Aurora68 Mouse control panel (1 December 2026)"""
+    def draw(c, box):
+        x0, y0, x1, y1 = box
+        if n == 32:
+            w, h = 11, 15
+            x, y = centre(box, w, h)
+            x += 2
+            cx, cy = x + 5, y + 7.5
+            for yy in range(y, y + h):
+                for xx in range(x, x + w):
+                    d = ((xx - cx) / 5.6) ** 2 + ((yy - cy) / 7.6) ** 2
+                    if d <= 1.0:
+                        c.set(xx, yy, INK_K if d > 0.62 else INK_W)
+            c.hline(x + 1, x + w - 2, y + 5, INK_K)            # the buttons' line
+            c.vline(x + 5, y + 1, y + 5, INK_K)
+            c.fill(x + 6, y + 2, x + 8, y + 4, (1, BLUE))       # the right button lit
+            c.line(x + 5, y - 1, x + 7, y - 3, INK_K)           # the cable
+            for k, col in ((0, CYAN), (3, BLUE), (6, VIOLET)):  # moving: speed lines at its left
+                c.hline(x - 7 + k // 2, x - 3, y + 4 + k, (1, col))
+        else:
+            x, y = centre(box, 7, 9)
+            for yy in range(9):
+                for xx in range(7):
+                    d = ((xx - 3) / 3.6) ** 2 + ((yy - 4) / 4.6) ** 2
+                    if d <= 1.0:
+                        c.set(x + xx, y + yy, INK_K if d > 0.5 else INK_W)
+            c.hline(x + 1, x + 5, y + 3, INK_K)
+    return draw
+
+
 def g_ping(n):
     """a sonar's screen: rings, the sweep and an echo"""
     def draw(c, box):
@@ -947,6 +978,7 @@ PROGRAMS = {
     'sound':     ('Aurora68 Sound', 'ext', g_sound, []),
     'menus':     ('Aurora68 Menu Extras', 'ext', g_menus, []),
     'agent':     ('Aurora68 Agent', 'ext', g_agent, []),
+    'mouse':     ('Aurora68 Mouse', 'ext', g_mouse, []),
     'common':    ('Aurora68 extension', 'ext', g_common, []),
 }
 DOCS = {'doc-MPG3': 'MPG3', 'doc-AIFF': 'AIFF', 'doc-WAVE': 'WAVE', 'doc-FLAC': 'FLAC', 'doc-OggS': 'OggS', 'doc-M4A ': 'M4A ', 'doc-pref': 'pref', 'doc-MPEG': 'MPEG', 'doc-MPG ': 'MPG '}

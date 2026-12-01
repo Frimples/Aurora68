@@ -376,6 +376,116 @@ static void ptr_options(void)
         kprintf("[INPUT] pointer: classic, a count a pixel (mac.pointer=classic)\n");
     }
 }
+static volatile struct alice_pointer_set *ptr_set_blk(void)
+{
+    return inr ? (volatile struct alice_pointer_set *)((volatile uint8_t *)inr + ALICE_IN_PTR_OFF) : 0;
+}
+static void ptr_publish(void)
+{
+    volatile struct alice_pointer_set *b = ptr_set_blk();
+    if (!b) {
+        return;
+    }
+    b->cur_modern = (uint32_t)ptr_c.modern;
+    b->cur_speed = ptr_c.speed_pc;
+    b->cur_accel = ptr_c.accel_pc;
+    b->cur_drag = ptr_c.drag_px;
+    b->version = 1;
+    __asm__ volatile("dmb ish" ::: "memory");
+    b->magic = ALICE_IN_PTR_MAGIC;
+}
+static uint32_t ptr_clamp(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+/* "modern=1 speed=100 accel=100 drag=4": a word's number, or dflt */
+static uint32_t ptr_word(const char *t, uint32_t n, const char *key, uint32_t dflt)
+{
+    uint32_t kl = 0;
+    while (key[kl]) {
+        kl++;
+    }
+    for (uint32_t i = 0; i + kl < n; i++) {
+        uint32_t j = 0;
+        while (j < kl && t[i + j] == key[j]) {
+            j++;
+        }
+        if (j == kl && t[i + kl] == '=' && (i == 0 || t[i - 1] == ' ' || t[i - 1] == '\n')) {
+            uint32_t v = 0, k = i + kl + 1;
+            if (k >= n || t[k] < '0' || t[k] > '9') {
+                return dflt;
+            }
+            while (k < n && t[k] >= '0' && t[k] <= '9' && v < 100000u) {
+                v = v * 10u + (uint32_t)(t[k++] - '0');
+            }
+            return v;
+        }
+    }
+    return dflt;
+}
+static int ptr_file_done;
+static void ptr_file_load(void)                     /* aurora68-pointer.txt, the panel's last choice, over cmdline.txt's */
+{
+    extern int32_t psmac_card_read_file(const char *name, uint8_t *buf, uint32_t max);
+    static char t[256];
+    int32_t n = psmac_card_read_file("aurora68-pointer.txt", (uint8_t *)t, sizeof t);
+    ptr_file_done = 1;
+    if (n <= 0) {
+        return;
+    }
+    ptr_c.modern = ptr_word(t, (uint32_t)n, "modern", (uint32_t)ptr_c.modern) != 0;
+    ptr_c.speed_pc = ptr_clamp(ptr_word(t, (uint32_t)n, "speed", ptr_c.speed_pc), 10u, 400u);
+    ptr_c.accel_pc = ptr_clamp(ptr_word(t, (uint32_t)n, "accel", ptr_c.accel_pc), 0u, 300u);
+    ptr_c.drag_px = ptr_clamp(ptr_word(t, (uint32_t)n, "drag", ptr_c.drag_px), 0u, 20u);
+    volatile struct alice_pointer_set *b = ptr_set_blk();
+    if (b) {
+        b->saved = 1;
+    }
+    kprintf("[INPUT] pointer from aurora68-pointer.txt: %s, speed %u %%, acceleration %u %%, drag %u pixels\n",
+            ptr_c.modern ? "modern" : "classic", ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px);
+}
+/* the control panel's request (struct alice_pointer_set), every pass of core 3 */
+static void ptr_poll(void)
+{
+    volatile struct alice_pointer_set *b = ptr_set_blk();
+    if (!b) {
+        return;
+    }
+    if (!ptr_read) {
+        ptr_options();
+    }
+    if (!ptr_file_done) {
+        extern int psmac_card_writable(void);
+        extern uint32_t psmac_card_cluster_bytes(void);
+        if (psmac_card_cluster_bytes()) {
+            ptr_file_load();
+        }
+        ptr_publish();
+    }
+    if (b->magic != ALICE_IN_PTR_MAGIC) {
+        ptr_publish();                              /* the window was cleared (a 68k reset) */
+    }
+    uint32_t seq = b->req_seq;
+    if (seq == b->ack_seq) {
+        return;
+    }
+    ptr_c.modern = b->req_modern != 0;
+    ptr_c.speed_pc = ptr_clamp(b->req_speed, 10u, 400u);
+    ptr_c.accel_pc = ptr_clamp(b->req_accel, 0u, 300u);
+    ptr_c.drag_px = ptr_clamp(b->req_drag, 0u, 20u);
+    ptr_s.sticky = 0;
+    ptr_publish();
+    {
+        extern int psmac_card_put_file(const char *name, const char *text, uint32_t len);
+        extern int psmac_card_writable(void);
+        static char t[96];
+        uint32_t k = in_fmt(t, sizeof t, "modern=%u speed=%u accel=%u drag=%u\n", (uint32_t)ptr_c.modern, ptr_c.speed_pc,
+                            ptr_c.accel_pc, ptr_c.drag_px);
+        b->saved = psmac_card_writable() && psmac_card_put_file("aurora68-pointer.txt", t, k) == 0 ? 1 : 2;
+    }
+    kprintf("[INPUT] pointer from Aurora68 Mouse: %s, speed %u %%, acceleration %u %%, drag %u pixels%s\n",
+            ptr_c.modern ? "modern" : "classic", ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px,
+            b->saved == 1 ? " (saved to aurora68-pointer.txt)" : " (the card cannot keep it)");
+    __asm__ volatile("dmb ish" ::: "memory");
+    b->ack_seq = seq;
+}
 static uint32_t ptr_dbl_ms(void)                    /* the Mac's double-click time (DoubleTime, $2F0, ticks), else its default */
 {
     extern int psmac_boot_mac_talking(void);
@@ -397,6 +507,9 @@ void aga_virtual_mouse_update(int dx, int dy, unsigned buttons)
     if (buttons != 0xffffffffu) { btn_src[in_src] = (uint8_t)(buttons & 7u); c = (int32_t)btn_all(); }
     if (!ptr_read) {
         ptr_options();
+    }
+    if ((dx || dy) && ptr_set_blk()) {
+        ptr_set_blk()->moves++;
     }
     if (ptr_c.modern && !ptr_bypass && !psmac_adb_takes_input()) {
         int32_t x = dx, y = dy;
@@ -1880,6 +1993,7 @@ void __attribute__((noreturn)) psmac_alice_core(void)
         LOOP_AT("input");
         in_attach_poll();
         in_repeat_poll();
+        ptr_poll();
         in_testbed_poll();
         LOOP_AT("echo timings");
         { extern void psmac_netprobe_poll(void); psmac_netprobe_poll(); }  /* echo timings (psmac_netprobe.c) */

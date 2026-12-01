@@ -71,6 +71,20 @@ struct alice_input_fb {
     uint32_t res[ALICE_IN_SLOTS];               /* per ring slot: what posted << 24 (0 none) | MBState << 16 | modifiers word */
     uint32_t km[ALICE_IN_SLOTS];                /* per ring slot: the word at KeyMap+6 << 16 | kmown, after the event */
 };
+/* The pointer's settings (1 December 2026, docs/09 "The pointer"): in the input page after .PiInput's feedback, for
+   the Aurora68 Mouse control panel. The kernel fills cur_* (what applies: cmdline.txt, then aurora68-pointer.txt on
+   the card); the panel writes req_* and then bumps req_seq; the kernel applies them, saves the file, and sets ack_seq. */
+#define ALICE_IN_PTR_OFF        2048u           /* from the ring's start */
+#define ALICE_IN_PTR_MAGIC      0x41365054u     /* 'A6PT' */
+struct alice_pointer_set {
+    uint32_t magic, version;                    /* kernel: ALICE_IN_PTR_MAGIC, 1 */
+    uint32_t cur_modern, cur_speed, cur_accel, cur_drag;   /* kernel: 0/1, percent, percent, pixels */
+    uint32_t req_seq;                           /* Mac: bumped after req_* are written */
+    uint32_t req_modern, req_speed, req_accel, req_drag;
+    uint32_t ack_seq;                           /* kernel: the request applied (and saved when the card allows) */
+    uint32_t saved;                             /* kernel: 1 aurora68-pointer.txt holds them, 0 not (yet), 2 cannot */
+    uint32_t moves;                             /* kernel: mouse reports since the start, for the panel's activity light */
+};
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */
 enum { ALICE_SRC_USB, ALICE_SRC_TEST, ALICE_SRC_BT0, ALICE_SRC_BT3 = ALICE_SRC_BT0 + 3, ALICE_SRC_REMOTE, ALICE_NSRC };

@@ -1,0 +1,29 @@
+# Aurora68 Mouse's Toolbox calls beyond mac/c/traps.txt (the build puts the lists together). Trap words from Inside
+# Macintosh (Traps.a). 1 December 2026.
+# the Dialog Manager
+A98D - GetDItem(void *dlg:l, int item:w, short *kind:l, void **h:l, Rect *box:l)
+# QuickDraw
+A89B - PenSize(int w:w, int h:w)
+A888 - TextFace(int face:w)
+A89C - PenMode(int mode:w)
+A8A2 - PaintRect(const Rect *r:l)
+A8A5 - FillRect(const Rect *r:l, const void *pat:l)
+A8B0 - FrameRoundRect(const Rect *r:l, int ow:w, int oh:w)
+A8B1 - PaintRoundRect(const Rect *r:l, int ow:w, int oh:w)
+A8B2 - EraseRoundRect(const Rect *r:l, int ow:w, int oh:w)
+A8B4 - FillRoundRect(const Rect *r:l, int ow:w, int oh:w, const void *pat:l)
+A8B7 - FrameOval(const Rect *r:l)
+A8B8 - EraseOval(const Rect *r:l)
+A8B9 - PaintOval(const Rect *r:l)
+A8CB l OpenPoly()
+A8CC - ClosePoly()
+A8CD - KillPoly(void *poly:l)
+A8C6 - FramePoly(void *poly:l)
+A8C7 - PaintPoly(void *poly:l)
+A8C8 - ErasePoly(void *poly:l)
+A892 - Line(int dh:w, int dv:w)
+A886 w TextWidth(const void *text:l, int first:w, int count:w)
+A94B - PlotIcon(const Rect *r:l, void *icon:l)
+# the mouse
+A972 - GetMouse(Point *pt:l)
+A973 b StillDown()

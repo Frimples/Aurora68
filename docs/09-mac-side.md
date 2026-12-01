@@ -1591,7 +1591,24 @@ A/B rig: 7 and 70), the same hand movement from a 1000 Hz mouse within 15 % of t
 a click with three counts of jitter does not move, a double-click stays, a drag lands exactly. Not yet tried by hand on the
 SE. The NewIntuition notes' other items do not carry over the same way: a pressed button's release margin and the
 sub-menu triangle belong to the Control and Menu Managers, a later Mac-side extension if wanted; a settings window on the
-Mac (instead of cmdline.txt) is the next step.
+Mac: the Aurora68 Mouse control panel, below.
+
+**Aurora68 Mouse, the control panel (1 December 2026).** A real control panel (file type `cdev`, in the System
+Folder's Control Panels; `mac/mousecp/mousecp.c`, `entry.s`, built by `tools/mac/elf2cdev.py`, the project's first):
+Modern or Classic, three sliders with tick marks (Speed 25 to 300 %, Acceleration 0 to 300 %, Steady clicks off to 10
+pixels), the curve itself (hand speed against pointer speed, Classic's one count a pixel dotted beside it) redrawn as
+a slider moves, a light that is lit while a mouse on the Pi moves, a status line, and Defaults. It talks to the kernel
+through `struct alice_pointer_set` in the input page (`alice_psmac.h`, window + $51800): the kernel fills `cur_*`
+(cmdline.txt, then `aurora68-pointer.txt` on the card), the panel writes `req_*` and bumps `req_seq`, and the kernel
+applies the change at once (`[INPUT] pointer from Aurora68 Mouse: ...`), writes `aurora68-pointer.txt` (one line,
+`modern=1 speed=100 accel=100 drag=4`) and sets `ack_seq`. So the choice holds from the next start's first pixel,
+with extensions off, and with the panel thrown away. The `cdev` resource's entry (`entry.s`) copies the C image into a
+pointer at `initDev`, relocates it (as the Menu Extras INIT does) and keeps the copy in the handle it returns as
+`cdevValue`; every later message calls `c_cdev` there; `closeDev` frees both. The Pascal call's arguments are 20 bytes
+(four words, three longs): the first build popped 22 and the Finder crashed at a wild address as the panel opened
+(seen in QEMU, the solo board, System 7.1). Checked in QEMU: it opens, draws, a Speed drag goes 100 to 250 % in the
+kernel step by step, Classic and Defaults apply; QEMU has no SD card, so the panel says the card cannot keep the change
+there (`saved` 2). Not yet on the SE.
 
 ### Without `.PiInput`: the same keyboards and mice as ADB devices on the SE (27 November 2026)
 `.PiInput` is a Mac OS driver, and a system that brings its own kernel never opens it: A/UX 3 reads keyboard and

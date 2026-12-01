@@ -6,6 +6,10 @@
   further, along a smooth curve; fractions of a pixel are kept; a click holds the pointer still within a few pixels, so
   clicks and double-clicks stay where they were aimed and drags still land exactly. `mac.pointer=classic` for the old
   one count, one pixel; `mac.pointerspeed=`, `mac.pointeraccel=`, `mac.pointerdrag=` to adjust. Kernel.
+- **Aurora68 Mouse, a control panel for the pointer.** Modern or Classic, sliders for speed, acceleration and steady
+  clicks, and the pointer's curve drawn live as you change them. Changes apply at once and are kept on the SD card
+  (`aurora68-pointer.txt`), so they hold from the next start even with extensions off. In Extensions (to install);
+  System 7 puts it into Control Panels. Mac programs and kernel.
 - **Bluetooth keyboards connect during the WiFi's start-up** (docs/08 item 172b). While the WiFi joins and gets its
   address, Bluetooth now keeps listening at 4.7 % of the radio instead of stopping for 10 s each time, so a keyboard
   switched on with the SE connects in under a second rather than after 10 to 20 s. Kernel.

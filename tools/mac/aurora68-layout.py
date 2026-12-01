@@ -78,7 +78,10 @@ EXTENSIONS = [
     ('Aurora68-MenuExtras.bin', 'Aurora68 Menu Extras'),
     ('Aurora68-Agent.bin', 'Aurora68 Agent'),
     ('Aurora68-VideoDecoder.bin', 'Aurora68 Video Decoder'),
+    ('Aurora68-Mouse.bin', 'Aurora68 Mouse'),
 ]
+# control panels among them (1 December 2026): install puts these into the System Folder's Control Panels folder
+CONTROL_PANELS = {'Aurora68 Mouse'}
 # "Aurora68 Wi-Fi & Bluetooth" is Aurora68 Menu Extras before its clock (23 November 2026): two copies would both
 # draw in the menu bar (the new one also moves an older copy aside by itself at start, mac/wifimenu/clock.c)
 OLD_EXTENSIONS = ['PiDisk', 'PiMach', 'PiScrn', 'Sound PiStorm', 'Wi-Fi & Bluetooth', 'Aurora68 Wi-Fi & Bluetooth']
@@ -104,6 +107,9 @@ Aurora68 Sound - the Pi's sound card as the Sound Manager's output (HDMI or the 
     Needs Sound Manager 3.0 (the "Sound Manager" extension on System 7.1, built into 7.5).
 Aurora68 Menu Extras - a clock (digital or analog, with the options of macOS's), the Wi-Fi and the
     Bluetooth menus at the right of the menu bar.
+Aurora68 Mouse - the control panel for the Pi's USB and Bluetooth mice: Modern or Classic pointer, its
+    speed, acceleration and steady clicks, with the curve drawn as you change them (System 7 puts it into
+    Control Panels when it is dropped on the System Folder). Needs kernel 0.21 or later.
 Aurora68 Agent - files and programs for the Pi's remote control: aurora68.py ls, pull, push, open,
     apps and quit from another computer (docs/13, "Files and applications"). It does nothing
     until the remote control asks; without remote=on in cmdline.txt it only waits.
@@ -283,10 +289,12 @@ def install(build, image, part, music, remove_old, rebuild_desktop, startup_log,
                 if h.exists(path) and not h.is_dir(path):
                     h.delete(path)
                     print(f"  removed {path}")
+        cps = f'{sf}:Control Panels' if h.exists(f'{sf}:Control Panels') else ext
         for f, name in EXTENSIONS:
-            if h.exists(f'{ext}:{name}'):
-                h.delete(f'{ext}:{name}')
-            h.put(build_path(build, f), ext)
+            dest = cps if name in CONTROL_PANELS else ext
+            if h.exists(f'{dest}:{name}'):
+                h.delete(f'{dest}:{name}')
+            h.put(build_path(build, f), dest)
         top = f':{FOLDER}'
         for f, folder, name in APPS:
             if h.exists(f'{top}:{folder}:{name}'):
