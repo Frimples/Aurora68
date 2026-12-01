@@ -129,6 +129,7 @@ struct bt_io {
     void (*kick)(void *ctx, int attempt);                         /* the reset after the firmware went unanswered: unstick the line (may be 0) */
     uint32_t fw_baud;                                             /* the .hcd sent at this speed (the vendor's Update UART Baud Rate,
                                                                      as Linux's hci_bcm and hciattach do); 0: at 115200 */
+    void (*consumer)(void *ctx, uint16_t usage, int down);        /* a Consumer page key (volume, mute, play) down or up (may be 0) */
 };
 
 struct bt_l2ch { uint16_t psm, lcid, rcid; uint8_t state, conf; };
@@ -136,7 +137,10 @@ struct bt_l2ch { uint16_t psm, lcid, rcid; uint8_t state, conf; };
 #define BT_LE_CHARS 16
 #define BT_LE_REPORTS 8
 struct bt_kbrep { uint8_t id, has_mod, nkeys, bm_n, bm_min; uint16_t mod_pos, keys_pos, bm_pos; };   /* one keyboard input report */
-struct bt_kbmap { uint8_t ok, n; struct bt_kbrep r[3]; };     /* report mode: key arrays (6KRO) and key bitmaps (NKRO), by report id */
+/* a Consumer Control input report (1 December 2026): volume, mute, play/pause, a keyboard's knob. arr: an array of
+   usages (size bits each, umin..umax); else count one-bit variables, the usages us[] (or umin up) */
+struct bt_conrep { uint8_t id, arr, size, count, nus; uint16_t pos, umin, umax; uint16_t us[16]; };
+struct bt_kbmap { uint8_t ok, n; struct bt_kbrep r[3]; uint8_t ncr; struct bt_conrep cr[2]; };   /* report mode: key arrays (6KRO) and key bitmaps (NKRO), by report id; consumer reports */
 struct bt_le {
     uint8_t addr_type, rat, ra[6];       /* identity type; the address (and type) the link was made with, for c1 */
     uint8_t rekey;                       /* encrypting with the stored LTK */
@@ -181,6 +185,7 @@ struct bt_conn {
     uint8_t acl[700];                   /* an L2CAP frame being put together */
     unsigned acl_n, acl_want;
     uint8_t lastkb[8];
+    uint16_t lastcon[4];                 /* the Consumer page keys held, from its last consumer report */
     uint16_t sent;                      /* ACL packets given to the controller and not yet completed (Number Of Completed
                                            Packets): handed back to the pool when the link goes, as Linux's hci_conn_del does */
     int le;                             /* an LE link (fixed channels: ATT 4, SMP 6, LE signalling 5) */

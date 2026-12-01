@@ -270,6 +270,96 @@ void psmac_input_report(void)
    those as autoKey. The two times are the Keyboard control panel's defaults, so a user who has
    changed them will notice the Pi's keyboards keep their own rhythm; reading the panel's settings
    from low memory (KeyThresh, KeyRepThresh) is a small later improvement. */
+/* ---- the keyboards' map (1 December 2026, docs/09 "The keyboard"; the Aurora68 Keyboard control panel) ---- */
+static volatile struct alice_keyboard_set *kbd_blk(void)
+{
+    return inr ? (volatile struct alice_keyboard_set *)((volatile uint8_t *)inr + ALICE_IN_KBD_OFF) : 0;
+}
+static uint32_t kbd_flags, kbd_n, kbd_from[ALICE_KBD_MAPS], kbd_to[ALICE_KBD_MAPS];
+static int kbd_loaded;
+extern uint32_t psmac_audio_master(void);
+extern void psmac_audio_master_set(uint32_t level, int muted);
+static void kbd_publish(void)
+{
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (!b) {
+        return;
+    }
+    b->cur_flags = kbd_flags;
+    b->cur_n = kbd_n;
+    for (uint32_t i = 0; i < ALICE_KBD_MAPS; i++) {
+        b->cur_from[i] = i < kbd_n ? kbd_from[i] : 0;
+        b->cur_to[i] = i < kbd_n ? kbd_to[i] : 0;
+    }
+    b->volume = psmac_audio_master();
+    b->version = 1;
+    __asm__ volatile("dmb ish" ::: "memory");
+    b->magic = ALICE_IN_KBD_MAGIC;
+}
+static void kbd_action(uint32_t code)
+{
+    uint32_t v = psmac_audio_master(), level = v & 0xff;
+    int muted = (v & 0x100u) != 0;
+    if (code == 1) {
+        level = level < 16 ? level + 1 : 16;
+        muted = 0;
+    } else if (code == 2) {
+        level = level ? level - 1 : 0;
+    } else if (code == 3) {
+        muted = !muted;
+    }
+    psmac_audio_master_set(level, muted);
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (b) {
+        b->volume = psmac_audio_master();
+    }
+    kprintf("[INPUT] volume of the Pi's sound: %u of 16%s\n", level, muted ? ", muted" : "");
+}
+/* a key from a keyboard on the Pi, by HID page and usage: the map's, or the volume keys' default; 0: not mapped */
+static uint32_t kbd_target(uint32_t from)
+{
+    for (uint32_t i = 0; i < kbd_n; i++) {
+        if (kbd_from[i] == from) {
+            return kbd_to[i] | 0x80000000u;        /* the top bit: found (type 0, nothing, is a target too) */
+        }
+    }
+    switch (from) {
+    case 0x000c00e9u: case 0x00070080u:           /* Volume Up: the consumer page's, the keyboard page's */
+        return 0x80000000u | 3u << 24 | 1u;
+    case 0x000c00eau: case 0x00070081u:           /* Volume Down */
+        return 0x80000000u | 3u << 24 | 2u;
+    case 0x000c00e2u: case 0x0007007fu:           /* Mute */
+        return 0x80000000u | 3u << 24 | 3u;
+    default:
+        return 0;
+    }
+}
+static int kbd_map(uint32_t from, int down, uint32_t mods)   /* 1: done here */
+{
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (b) {
+        b->last_from = from;
+        b->last_down = (uint32_t)down;
+        b->last_src = (uint32_t)in_src;
+        b->keys++;
+    }
+    uint32_t t = kbd_target(from);
+    if (!t) {
+        return 0;
+    }
+    uint32_t type = t >> 24 & 0x7f, add = t >> 16 & 0xff, code = t & 0xffff;
+    if (type == 1) {
+        in_put(ALICE_IN_KEY, (int32_t)code, down, (int32_t)(mods | add));
+        if (!down && add) {
+            in_put(ALICE_IN_KEY, 0, 0, (int32_t)mods);   /* the added modifiers let go again */
+        }
+    } else if (type == 2) {
+        in_put(ALICE_IN_MACKEY, (int32_t)code, down, (int32_t)mods);
+    } else if (type == 3 && down) {
+        kbd_action(code);
+    }
+    return 1;
+}
 static uint32_t rep_usage, rep_mods; static uint64_t rep_due;
 #define REP_DELAY_MS 400
 #define REP_RATE_MS  66
@@ -279,6 +369,15 @@ static void in_key(uint32_t usage, int down, uint32_t mods)
        held in the first seconds (psmac_recovery.c) */
     { extern int psmac_recovery_key(uint32_t, int, uint32_t); if (psmac_recovery_key(usage, down, mods)) return; }
     { extern int psmac_splash_key(uint32_t, int); if (psmac_splash_key(usage, down)) return; }   /* F12: the log over the HDMI splash */
+    if (usage && kbd_map(0x00070000u | usage, down, mods)) {
+        uint32_t t = kbd_target(0x00070000u | usage);
+        if (down && (t >> 24 & 0x7f) == 1 && !(t >> 16 & 0xff)) {   /* mapped to a plain key: that key repeats */
+            rep_usage = t & 0xffff; rep_mods = mods; rep_due = in_now() + in_hz() * REP_DELAY_MS / 1000;
+        } else if (!down && rep_usage == (t & 0xffff)) {
+            rep_usage = 0;
+        }
+        return;
+    }
     in_put(ALICE_IN_KEY, (int32_t)usage, down, (int32_t)mods);
     if (!usage) return;
     if (down) { rep_usage = usage; rep_mods = mods; rep_due = in_now() + in_hz() * REP_DELAY_MS / 1000; }
@@ -293,6 +392,12 @@ static void in_repeat_poll(void)
 
 /* a USB boot-protocol keyboard report (modifiers, reserved, 6 usages): diff against the last one */
 static uint8_t kb_last[8];                       /* the keys held now, all sources together (in_attach_poll gives them to .PiInput when it opens) */
+void psmac_consumer_key(uint16_t usage, int down)   /* bt/bt_pi.c: a Consumer page key (volume, mute, play) */
+{
+    if (!kbd_map(0x000c0000u | usage, down, kb_last[0]) && down) {
+        kprintf("[INPUT] consumer key %04x: not mapped (Aurora68 Keyboard maps it)\n", (uint32_t)usage);
+    }
+}
 static void kb_apply(const uint8_t report[8])
 {
     uint8_t *last = kb_last;
@@ -447,6 +552,103 @@ static void ptr_file_load(void)                     /* aurora68-pointer.txt, the
     }
     kprintf("[INPUT] pointer from aurora68-pointer.txt: %s, speed %u %%, acceleration %u %%, drag %u pixels\n",
             ptr_c.modern ? "modern" : "classic", ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px);
+}
+/* the keyboards' settings: aurora68-keyboard.txt ("swap=0 map=000700e2:02000072 ..."), the panel's requests */
+static int kbd_file_done;
+static uint32_t kbd_hex(const char *t, uint32_t n, uint32_t *k)
+{
+    uint32_t v = 0;
+    while (*k < n) {
+        char c = t[*k];
+        uint32_t d = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) :
+                     c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10) : 99u;
+        if (d > 15) {
+            break;
+        }
+        v = v << 4 | d;
+        (*k)++;
+    }
+    return v;
+}
+static void kbd_apply_flags(void)
+{
+    extern const char *psmac_option(const char *);
+    const char *o = psmac_option("mac.altcmd");
+    in_altcmd = (kbd_flags & ALICE_KBD_SWAP) || (o && o[0] == '1');
+}
+static void kbd_file_load(void)
+{
+    extern int32_t psmac_card_read_file(const char *name, uint8_t *buf, uint32_t max);
+    static char t[1024];
+    int32_t n = psmac_card_read_file("aurora68-keyboard.txt", (uint8_t *)t, sizeof t);
+    kbd_file_done = 1;
+    if (n <= 0) {
+        return;
+    }
+    kbd_flags = ptr_word(t, (uint32_t)n, "swap", 0) ? ALICE_KBD_SWAP : 0;
+    kbd_n = 0;
+    for (uint32_t i = 0; i + 4 < (uint32_t)n && kbd_n < ALICE_KBD_MAPS; i++) {
+        if (t[i] == 'm' && t[i + 1] == 'a' && t[i + 2] == 'p' && t[i + 3] == '=' && (i == 0 || t[i - 1] == ' ' || t[i - 1] == '\n')) {
+            uint32_t k = i + 4, from = kbd_hex(t, (uint32_t)n, &k);
+            if (k < (uint32_t)n && t[k] == ':') {
+                k++;
+                kbd_from[kbd_n] = from;
+                kbd_to[kbd_n] = kbd_hex(t, (uint32_t)n, &k);
+                kbd_n++;
+            }
+        }
+    }
+    kbd_apply_flags();
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (b) {
+        b->saved = 1;
+    }
+    kprintf("[INPUT] keyboards from aurora68-keyboard.txt: %u keys mapped%s\n", kbd_n, kbd_flags & ALICE_KBD_SWAP ? ", Option and Command swapped" : "");
+}
+static void kbd_poll(void)
+{
+    volatile struct alice_keyboard_set *b = kbd_blk();
+    if (!b) {
+        return;
+    }
+    if (!kbd_loaded) {
+        extern uint32_t psmac_card_cluster_bytes(void);
+        if (!kbd_file_done && psmac_card_cluster_bytes()) {
+            kbd_file_load();
+        }
+        kbd_loaded = kbd_file_done;
+        kbd_publish();
+    }
+    if (b->magic != ALICE_IN_KBD_MAGIC) {
+        kbd_publish();
+    }
+    uint32_t seq = b->req_seq;
+    if (seq == b->ack_seq) {
+        return;
+    }
+    kbd_flags = b->req_flags & ALICE_KBD_SWAP;
+    kbd_n = b->req_n > ALICE_KBD_MAPS ? ALICE_KBD_MAPS : b->req_n;
+    for (uint32_t i = 0; i < kbd_n; i++) {
+        kbd_from[i] = b->req_from[i];
+        kbd_to[i] = b->req_to[i];
+    }
+    kbd_apply_flags();
+    kbd_publish();
+    {
+        extern int psmac_card_put_file(const char *name, const char *text, uint32_t len);
+        extern int psmac_card_writable(void);
+        static char t[600];
+        uint32_t k = in_fmt(t, sizeof t, "swap=%u", kbd_flags & ALICE_KBD_SWAP ? 1u : 0u);
+        for (uint32_t i = 0; i < kbd_n; i++) {
+            k += in_fmt(t + k, sizeof t - k, " map=%08x:%08x", kbd_from[i], kbd_to[i]);
+        }
+        k += in_fmt(t + k, sizeof t - k, "\n");
+        b->saved = psmac_card_writable() && psmac_card_put_file("aurora68-keyboard.txt", t, k) == 0 ? 1 : 2;
+    }
+    kprintf("[INPUT] keyboards from Aurora68 Keyboard: %u keys mapped%s%s\n", kbd_n, kbd_flags & ALICE_KBD_SWAP ? ", Option and Command swapped" : "",
+            b->saved == 1 ? " (saved to aurora68-keyboard.txt)" : " (the card cannot keep it)");
+    __asm__ volatile("dmb ish" ::: "memory");
+    b->ack_seq = seq;
 }
 /* the control panel's request (struct alice_pointer_set), every pass of core 3 */
 static void ptr_poll(void)
@@ -2071,6 +2273,7 @@ void __attribute__((noreturn)) psmac_alice_core(void)
         in_attach_poll();
         in_repeat_poll();
         ptr_poll();
+        kbd_poll();
         in_testbed_poll();
         LOOP_AT("echo timings");
         { extern void psmac_netprobe_poll(void); psmac_netprobe_poll(); }  /* echo timings (psmac_netprobe.c) */

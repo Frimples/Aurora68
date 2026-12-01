@@ -63,7 +63,7 @@ static int keys_seen, kb_seen;
 static void io_kb(void *c, const uint8_t r[8]) { (void)c; (void)r; kb_seen++; }
 static void io_mouse(void *c, int dx, int dy, int w, unsigned b) { (void)c; (void)dx; (void)dy; (void)w; (void)b; }
 static void io_keys(void *c) { (void)c; keys_seen++; }
-static struct bt_io io = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, 0, 0 };
+static struct bt_io io = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, 0, 0, 0 };
 static struct bt_host H;
 
 static uint16_t op_of(unsigned i) { return out[i].b[0] == 1 ? (uint16_t)(out[i].b[1] | out[i].b[2] << 8) : 0; }
@@ -626,6 +626,26 @@ int main(int argc, char **argv)
         CHECK(count_op(0x2013, mark) == 1, "and no update of ours");
     }
 
+    /* Consumer Control reports (1 December 2026): three variable bits (Volume Up, Volume Down, Mute, as a keyboard's knob
+       sends them) in report 3, a 16-bit usage array in report 4 */
+    {
+        static const uint8_t map[] = {
+            0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x03, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
+            0x09, 0xe9, 0x09, 0xea, 0x09, 0xe2, 0x81, 0x02, 0x95, 0x05, 0x81, 0x03, 0xc0,
+            0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x04, 0x15, 0x00, 0x26, 0xff, 0x03, 0x19, 0x00, 0x2a, 0xff, 0x03,
+            0x75, 0x10, 0x95, 0x01, 0x81, 0x00, 0xc0 };
+        struct bt_kbmap km;
+        kb_parse(map, sizeof map, &km);
+        CHECK(km.ncr == 2 && km.cr[0].id == 3 && !km.cr[0].arr && km.cr[0].count == 3 && km.cr[0].us[1] == 0xea, "consumer reports found: %u", km.ncr);
+        CHECK(km.cr[1].id == 4 && km.cr[1].arr && km.cr[1].size == 16, "the array report");
+        uint16_t now[4];
+        static const uint8_t r3[1] = { 0x02 }, r3b[1] = { 0x05 }, r4[2] = { 0xcd, 0x00 }, r0[2] = { 0, 0 };
+        CHECK(con_decode(&km.cr[0], r3, 1, now) == 1 && now[0] == 0xea, "the knob turned down: Volume Down");
+        CHECK(con_decode(&km.cr[0], r3b, 1, now) == 2 && now[0] == 0xe9 && now[1] == 0xe2, "two bits: Volume Up and Mute");
+        CHECK(con_decode(&km.cr[1], r4, 2, now) == 1 && now[0] == 0xcd, "the array: Play/Pause");
+        CHECK(con_decode(&km.cr[1], r0, 2, now) == 0, "the array let go: nothing held");
+        CHECK(!km.ok, "no keyboard report in it");
+    }
     printf("bt_test: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

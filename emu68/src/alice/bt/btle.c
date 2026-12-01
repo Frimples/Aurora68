@@ -608,7 +608,8 @@ static void kb_parse(const uint8_t *d, unsigned len, struct bt_kbmap *k)
     uint32_t page = 0, rsize = 0, rcount = 0, umin = 0, umax = 0, usage = 0;
     uint8_t id = 0, nus = 0;
     uint16_t off[16]; unsigned offid[16]; unsigned noff = 0;
-    int depth = 0, kbdepth = -1, have_mod = 0, have_keys = 0;
+    int depth = 0, kbdepth = -1, have_mod = 0, have_keys = 0, cndepth = -1;
+    uint16_t lus[16]; unsigned nlus = 0;           /* the local usages before an item, for a consumer report's variables */
     struct { uint32_t page, rsize, rcount; uint8_t id; } st[4]; int sp = 0;
     mset(k, 0, sizeof *k);
     for (unsigned i = 0; i < len; ) {
@@ -628,14 +629,15 @@ static void kb_parse(const uint8_t *d, unsigned len, struct bt_kbmap *k)
             else if (tag == 11 && sp > 0) { sp--; page = st[sp].page; rsize = st[sp].rsize; rcount = st[sp].rcount; id = st[sp].id; }
         } else if (type == 2) {                      /* local */
             uint32_t pg = n == 4 ? v >> 16 : page, u = n == 4 ? v & 0xffff : v;
-            if (tag == 0) { usage = pg << 16 | u; nus++; }
+            if (tag == 0) { usage = pg << 16 | u; nus++; if (nlus < 16) lus[nlus++] = (uint16_t)u; }
             else if (tag == 1) umin = u;
             else if (tag == 2) umax = u;
         } else if (type == 0) {                      /* main */
             if (tag == 0xa) {                        /* Collection */
                 if (v == 1 && usage == (0x01u << 16 | 0x06) && kbdepth < 0) kbdepth = depth;   /* Application: Keyboard */
+                if (v == 1 && usage == (0x0cu << 16 | 0x01) && cndepth < 0) cndepth = depth;   /* Application: Consumer Control */
                 depth++;
-            } else if (tag == 0xc) { depth--; if (depth == kbdepth) kbdepth = -1; }
+            } else if (tag == 0xc) { depth--; if (depth == kbdepth) kbdepth = -1; if (depth == cndepth) cndepth = -1; }
             else if (tag == 0x8) {                   /* Input */
                 unsigned j = 0;
                 for (; j < noff && offid[j] != id; j++) ;
@@ -651,9 +653,17 @@ static void kb_parse(const uint8_t *d, unsigned len, struct bt_kbmap *k)
                         else if ((v & 2) && rsize == 1 && rcount > 8 && !r->bm_n) { r->bm_pos = at; r->bm_min = (uint8_t)umin; r->bm_n = (uint8_t)(rcount > 255 ? 255 : rcount); }   /* NKRO */
                     }
                 }
+                if (cndepth >= 0 && page == 0x0c && !(v & 1) && k->ncr < 2 && rcount && rsize && rsize <= 16) {
+                    struct bt_conrep *c = &k->cr[k->ncr++];      /* volume, mute, play/pause (1 December 2026) */
+                    mset(c, 0, sizeof *c);
+                    c->id = id; c->arr = !(v & 2); c->pos = at; c->size = (uint8_t)rsize; c->count = (uint8_t)(rcount > 16 ? 16 : rcount);
+                    c->umin = (uint16_t)umin; c->umax = (uint16_t)umax;
+                    c->nus = (uint8_t)nlus;
+                    for (unsigned q = 0; q < nlus; q++) c->us[q] = lus[q];
+                }
                 if (j < 16) off[j] = (uint16_t)(at + rsize * rcount);
             }
-            usage = 0; umin = umax = 0; nus = 0;
+            usage = 0; umin = umax = 0; nus = 0; nlus = 0;
         }
     }
     (void)umax; (void)nus; (void)have_mod; (void)have_keys;
@@ -664,6 +674,20 @@ static unsigned bits(const uint8_t *r, unsigned n, unsigned pos, unsigned size)
     unsigned v = 0;
     for (unsigned b = 0; b < size; b++) { unsigned at = pos + b; if (at / 8 < n && (r[at / 8] >> (at % 8) & 1)) v |= 1u << b; }
     return v;
+}
+
+/* the Consumer keys a consumer report holds (at most four): an array's usages, or the variables that are on */
+static unsigned con_decode(const struct bt_conrep *cr, const uint8_t *v, unsigned n, uint16_t now[4])
+{
+    unsigned nn = 0;
+    for (unsigned k = 0; k < cr->count && nn < 4; k++) {
+        unsigned x = bits(v, n, cr->pos + (unsigned)cr->size * k, cr->size);
+        uint16_t u = 0;
+        if (cr->arr) { if (x && x >= cr->umin && x <= (cr->umax ? cr->umax : 0xffffu)) u = (uint16_t)x; }
+        else if (x) u = k < cr->nus ? cr->us[k] : (uint16_t)(cr->umin + k);
+        if (u) now[nn++] = u;
+    }
+    return nn;
 }
 
 /* ---- GATT client ------------------------------------------------------------------- */
@@ -758,7 +782,7 @@ static void gatt_map_done(struct bt_host *h, struct bt_conn *c)
         att_req3(h, c, 0x08, l->cursor, l->svc_e, 0x2803);
         return;
     }
-    lg(h, "%a: Report Map %u bytes: %s%s", c->addr, h->rmap_n, l->kbm.ok ? "keyboard " : "", l->mouse_ok ? "mouse" : "");
+    lg(h, "%a: Report Map %u bytes: %s%s%s", c->addr, h->rmap_n, l->kbm.ok ? "keyboard " : "", l->mouse_ok ? "mouse " : "", l->kbm.ncr ? "consumer keys (volume, mute, play)" : "");
     for (unsigned q = 0; q < l->kbm.n; q++)
         if (l->kbm.r[q].nkeys || l->kbm.r[q].bm_n) lg(h, "%a: keyboard report %u: %s", c->addr, l->kbm.r[q].id, l->kbm.r[q].bm_n ? "key bitmap (NKRO)" : "key array");
     gatt_mode(h, c);
@@ -907,6 +931,25 @@ static void le_notify(struct bt_host *h, struct bt_conn *c, uint16_t hd, const u
             else if (u && nk < 6) r[2 + nk++] = (uint8_t)u;
         }
         kb_send(h, c, r);
+        return;
+    }
+    for (unsigned q = 0; q < l->kbm.ncr; q++) {
+        const struct bt_conrep *cr = &l->kbm.cr[q];
+        if (cr->id != id) continue;
+        uint16_t now[4];
+        unsigned nn = con_decode(cr, v, n, now);     /* the Consumer keys this report holds */
+        for (unsigned a = 0; a < 4; a++) {           /* let go: held before, not now */
+            uint16_t u = c->lastcon[a]; int still = 0;
+            if (!u) continue;
+            for (unsigned b = 0; b < nn; b++) if (now[b] == u) still = 1;
+            if (!still && h->io->consumer) h->io->consumer(h->io->ctx, u, 0);
+        }
+        for (unsigned b = 0; b < nn; b++) {          /* pressed: now, not before */
+            int was = 0;
+            for (unsigned a = 0; a < 4; a++) if (c->lastcon[a] == now[b]) was = 1;
+            if (!was && h->io->consumer) h->io->consumer(h->io->ctx, now[b], 1);
+        }
+        for (unsigned a = 0; a < 4; a++) c->lastcon[a] = a < nn ? now[a] : 0;
         return;
     }
     if (l->mouse_ok) {

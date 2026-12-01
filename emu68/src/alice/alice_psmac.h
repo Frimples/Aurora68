@@ -87,6 +87,25 @@ struct alice_pointer_set {
     uint32_t cur_wheel, req_wheel;              /* the scroll wheel (1 December 2026): 0 off, 1 arrow keys, 2 page keys */
     uint32_t wheels;                            /* kernel: wheel notches since the start */
 };
+/* The keyboards' settings (1 December 2026, docs/09 "The keyboard"), for the Aurora68 Keyboard control panel, after the
+   pointer's block: the kernel's cur_* (aurora68-keyboard.txt on the card), the panel's req_* with req_seq bumped, the
+   kernel's ack_seq; and what the panel's key tester shows. A map entry: from = HID page << 16 | usage (7 keyboard,
+   12 consumer); to = type << 24 | modifiers << 16 | code: type 0 the key does nothing, 1 a HID keyboard usage with
+   those HID modifier bits added, 2 a Mac virtual key code (the keys a PC keyboard lacks: Power, Help, Clear...),
+   3 an action, code 1 volume up, 2 volume down, 3 mute. */
+#define ALICE_IN_KBD_OFF        2560u
+#define ALICE_IN_KBD_MAGIC      0x41364b42u     /* 'A6KB' */
+#define ALICE_KBD_MAPS          16
+#define ALICE_KBD_SWAP          1u              /* flags: Option and Command swapped (mac.altcmd=1), for a Mac layout's keyboard */
+struct alice_keyboard_set {
+    uint32_t magic, version;
+    uint32_t cur_flags, cur_n, cur_from[ALICE_KBD_MAPS], cur_to[ALICE_KBD_MAPS];
+    uint32_t req_seq, req_flags, req_n, req_from[ALICE_KBD_MAPS], req_to[ALICE_KBD_MAPS];
+    uint32_t ack_seq, saved;                    /* saved: 1 on the card, 2 the card cannot */
+    uint32_t last_from, last_down, last_src;    /* the last key from a keyboard on the Pi, before any mapping */
+    uint32_t keys;                              /* key events since the start */
+    uint32_t volume;                            /* the Pi's output level 0-16, 0x100 muted (psmac_audio.c) */
+};
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */
 enum { ALICE_SRC_USB, ALICE_SRC_TEST, ALICE_SRC_BT0, ALICE_SRC_BT3 = ALICE_SRC_BT0 + 3, ALICE_SRC_REMOTE, ALICE_NSRC };

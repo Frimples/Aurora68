@@ -842,6 +842,16 @@ static void rs_step(struct rs *r, void (*next)(int32_t *, int32_t *), int32_t *l
     r->frac = (uint32_t)a;
     rs_out(r, l, rt);
 }
+/* the Pi's own output level (1 December 2026): the keyboards' volume keys (alice_psmac.c, the Aurora68 Keyboard control
+   panel), 0-16 steps along a square law so that each step sounds about as much as the last, and mute. HDMI and the
+   jack only: the SE's speaker keeps the Mac's own volume */
+static volatile uint32_t master_level = 16, master_muted;
+uint32_t psmac_audio_master(void) { return master_level | (master_muted ? 0x100u : 0); }
+void psmac_audio_master_set(uint32_t level, int muted)
+{
+    master_level = level > 16 ? 16 : level;
+    master_muted = muted ? 1 : 0;
+}
 static void mix_frame(int16_t *lo, int16_t *ro)
 {
     int32_t l = 0, r = 0, x, y;
@@ -863,6 +873,11 @@ static void mix_frame(int16_t *lo, int16_t *ro)
        or the jack either way. */
     if (psmac_board_se && !psmac_board_solo && (card_recent < 2 * FIR_TAPS || (str_spk && st.playing && st.gain) || (str_spk && vid_on && !vid_paused))) spk_feed(sl, sr);
     if (test_secs && test_n < test_secs * ASC_RATE + FIR_TAPS) { rs_step(&test_rs, test_next, &x, &y); l += x; r += y; }
+    if (master_muted || master_level < 16) {
+        int32_t g = master_muted ? 0 : (int32_t)(master_level * master_level);   /* of 256 */
+        l = l * g / 256;
+        r = r * g / 256;
+    }
     if (l > 32767) { l = 32767; clips++; } else if (l < -32768) { l = -32768; clips++; }
     if (r > 32767) { r = 32767; clips++; } else if (r < -32768) { r = -32768; clips++; }
     *lo = (int16_t)l; *ro = (int16_t)r;

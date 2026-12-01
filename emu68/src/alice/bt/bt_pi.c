@@ -304,7 +304,23 @@ static void io_keys(void *c) { (void)c; keys_log(); keys_save(); }
 /* the firmware at 921600 baud, as Raspberry Pi OS's hciattach sends it to the 3B's chip (bthost.c after_rom); bt.fwbaud=
    another speed, 0 or 115200 for the old way. A download that fails at the higher speed is tried once more at 115200
    before the chip's own firmware is the last resort (bt_pi_poll, phase 4) */
-static struct bt_io bio = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, io_kick, 921600u };
+#ifdef PSMAC
+extern void psmac_consumer_key(uint16_t usage, int down);
+static void io_consumer(void *c, uint16_t usage, int down)   /* a Consumer page key: this link's, as its keys are */
+{
+    (void)c;
+    psmac_input_from(ALICE_SRC_BT0 + (bh.cur_conn & 3), bh.conn[bh.cur_conn & 3].addr);
+    psmac_consumer_key(usage, down);
+    psmac_input_from(ALICE_SRC_USB, 0);
+}
+#endif
+static struct bt_io bio = { 0, io_send, io_baud, io_ms, io_log, io_kb, io_mouse, io_keys, io_kick, 921600u,
+#ifdef PSMAC
+                            io_consumer
+#else
+                            0
+#endif
+};
 static int slow_retried;
 
 static unsigned put_num(char *t, unsigned k, uint32_t v, int hex);
