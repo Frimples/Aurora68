@@ -344,6 +344,7 @@ static struct ptr_cfg ptr_c;
 static struct ptr_state ptr_s;
 static int ptr_read;
 static int ptr_bypass;                             /* the testbed's scripts (script_mouse) */
+static uint32_t ptr_wheel = 1;                     /* the scroll wheel: 0 off, 1 arrow keys, 2 page keys (pt_mouse_extra) */
 static uint32_t ptr_num(const char *name, uint32_t dflt, uint32_t max)
 {
     extern const char *psmac_option(const char *);
@@ -369,6 +370,10 @@ static void ptr_options(void)
     }
     ptr_c.accel_pc = ptr_num("mac.pointeraccel", 100u, 300u);
     ptr_c.drag_px = ptr_num("mac.pointerdrag", 4u, 20u);
+    {
+        const char *w = psmac_option("mac.wheel");
+        ptr_wheel = !w ? 1u : w[0] == 'p' ? 2u : w[0] == 'o' ? 0u : 1u;
+    }
     if (ptr_c.modern) {
         kprintf("[INPUT] pointer: modern (speed %u %%, acceleration %u %%, a click holds the pointer within %u pixels; mac.pointer=classic: a count a pixel)\n",
                 ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px);
@@ -390,7 +395,8 @@ static void ptr_publish(void)
     b->cur_speed = ptr_c.speed_pc;
     b->cur_accel = ptr_c.accel_pc;
     b->cur_drag = ptr_c.drag_px;
-    b->version = 1;
+    b->cur_wheel = ptr_wheel;
+    b->version = 2;
     __asm__ volatile("dmb ish" ::: "memory");
     b->magic = ALICE_IN_PTR_MAGIC;
 }
@@ -434,6 +440,7 @@ static void ptr_file_load(void)                     /* aurora68-pointer.txt, the
     ptr_c.speed_pc = ptr_clamp(ptr_word(t, (uint32_t)n, "speed", ptr_c.speed_pc), 10u, 400u);
     ptr_c.accel_pc = ptr_clamp(ptr_word(t, (uint32_t)n, "accel", ptr_c.accel_pc), 0u, 300u);
     ptr_c.drag_px = ptr_clamp(ptr_word(t, (uint32_t)n, "drag", ptr_c.drag_px), 0u, 20u);
+    ptr_wheel = ptr_clamp(ptr_word(t, (uint32_t)n, "wheel", ptr_wheel), 0u, 2u);
     volatile struct alice_pointer_set *b = ptr_set_blk();
     if (b) {
         b->saved = 1;
@@ -470,18 +477,22 @@ static void ptr_poll(void)
     ptr_c.speed_pc = ptr_clamp(b->req_speed, 10u, 400u);
     ptr_c.accel_pc = ptr_clamp(b->req_accel, 0u, 300u);
     ptr_c.drag_px = ptr_clamp(b->req_drag, 0u, 20u);
+    if (b->version >= 2 && b->req_wheel <= 2u) {
+        ptr_wheel = b->req_wheel;
+    }
     ptr_s.sticky = 0;
     ptr_publish();
     {
         extern int psmac_card_put_file(const char *name, const char *text, uint32_t len);
         extern int psmac_card_writable(void);
         static char t[96];
-        uint32_t k = in_fmt(t, sizeof t, "modern=%u speed=%u accel=%u drag=%u\n", (uint32_t)ptr_c.modern, ptr_c.speed_pc,
-                            ptr_c.accel_pc, ptr_c.drag_px);
+        uint32_t k = in_fmt(t, sizeof t, "modern=%u speed=%u accel=%u drag=%u wheel=%u\n", (uint32_t)ptr_c.modern, ptr_c.speed_pc,
+                            ptr_c.accel_pc, ptr_c.drag_px, ptr_wheel);
         b->saved = psmac_card_writable() && psmac_card_put_file("aurora68-pointer.txt", t, k) == 0 ? 1 : 2;
     }
-    kprintf("[INPUT] pointer from Aurora68 Mouse: %s, speed %u %%, acceleration %u %%, drag %u pixels%s\n",
+    kprintf("[INPUT] pointer from Aurora68 Mouse: %s, speed %u %%, acceleration %u %%, drag %u pixels, wheel %s%s\n",
             ptr_c.modern ? "modern" : "classic", ptr_c.speed_pc, ptr_c.accel_pc, ptr_c.drag_px,
+            ptr_wheel == 2 ? "page keys" : ptr_wheel ? "arrow keys" : "off",
             b->saved == 1 ? " (saved to aurora68-pointer.txt)" : " (the card cannot keep it)");
     __asm__ volatile("dmb ish" ::: "memory");
     b->ack_seq = seq;
@@ -526,7 +537,73 @@ static void script_mouse(int dx, int dy, unsigned buttons)
     aga_virtual_mouse_update(dx, dy, buttons);
     ptr_bypass = 0;
 }
-void pt_mouse_extra(int wheel, int pan, unsigned buttons) { (void)buttons; if (wheel && psmac_recovery_mouse(0, 0, 0xffffffffu, wheel)) return; if (wheel || pan) in_put(ALICE_IN_WHEEL, wheel, pan, 0); }
+/* The scroll wheel (1 December 2026, docs/09 "The scroll wheel"). System 6 and 7 know no wheel and .PiInput drops
+   ALICE_IN_WHEEL, so each notch becomes keys every program already takes: mac.wheel=arrows (the default) the up or
+   down arrow mac.wheellines= times (3, as macOS scrolls three lines a notch), pages Page Up or Page Down once, off
+   nothing; a tilt or second wheel (pan) gives the left and right arrows. mac.wheeldir=natural turns the direction
+   round, as a trackpad's. Each press is a down and an up with the keyboards' modifiers as they are, never repeated,
+   and not more than the ring has room for (a fast spin is cut, not queued for seconds). */
+static int wheel_read, wheel_natural;
+static uint32_t wheel_lines = 3;
+static void wheel_key(uint32_t usage)
+{
+    if (psmac_input_backlog() > ALICE_IN_SLOTS - 8u) {
+        return;
+    }
+    in_put(ALICE_IN_KEY, (int32_t)usage, 1, kb_last[0]);
+    in_put(ALICE_IN_KEY, (int32_t)usage, 0, kb_last[0]);
+}
+void pt_mouse_extra(int wheel, int pan, unsigned buttons)
+{
+    (void)buttons;
+    if (wheel && psmac_recovery_mouse(0, 0, 0xffffffffu, wheel)) return;
+    if (!wheel && !pan) return;
+    if (psmac_adb_takes_input() || !ptr_read) {     /* the virtual ADB (A/UX) has its own; before the options, as before */
+        in_put(ALICE_IN_WHEEL, wheel, pan, 0);
+        return;
+    }
+    if (!wheel_read) {
+        extern const char *psmac_option(const char *);
+        const char *o = psmac_option("mac.wheeldir");
+        wheel_read = 1;
+        wheel_natural = o && o[0] == 'n';
+        wheel_lines = ptr_num("mac.wheellines", 3u, 10u);
+        if (!wheel_lines) {
+            wheel_lines = 1;
+        }
+    }
+    volatile struct alice_pointer_set *b = ptr_set_blk();
+    if (b) {
+        b->wheels++;
+    }
+    if (!ptr_wheel) {
+        return;
+    }
+    if (wheel_natural) {
+        wheel = -wheel;
+        pan = -pan;
+    }
+    int n = wheel < 0 ? -wheel : wheel;
+    if (n > 4) {
+        n = 4;                                      /* one report of a fast spin: at most four notches */
+    }
+    for (int i = 0; i < n; i++) {
+        if (ptr_wheel == 2) {
+            wheel_key(wheel > 0 ? 0x4bu : 0x4eu);  /* HID Page Up, Page Down */
+        } else {
+            for (uint32_t k = 0; k < wheel_lines; k++) {
+                wheel_key(wheel > 0 ? 0x52u : 0x51u);   /* HID Up Arrow, Down Arrow */
+            }
+        }
+    }
+    n = pan < 0 ? -pan : pan;
+    if (n > 4) {
+        n = 4;
+    }
+    for (int i = 0; i < n; i++) {
+        wheel_key(pan > 0 ? 0x4fu : 0x50u);         /* HID Right Arrow, Left Arrow */
+    }
+}
 
 /* The keys held when .PiInput opens (23 November 2026, docs/08 item 136). The driver starts from an empty ring
    (piinput.s: "start from now: drop what happened before boot"), so a key that went down before it opened was never

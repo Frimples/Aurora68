@@ -1593,6 +1593,16 @@ SE. The NewIntuition notes' other items do not carry over the same way: a presse
 sub-menu triangle belong to the Control and Menu Managers, a later Mac-side extension if wanted; a settings window on the
 Mac: the Aurora68 Mouse control panel, below.
 
+**The scroll wheel (1 December 2026).** System 6 and 7 have no wheel events and `.PiInput` drops `ALICE_IN_WHEEL`,
+so the kernel turns each notch into keys before the ring (`pt_mouse_extra`, `alice_psmac.c`): the up or down arrow three
+times (`mac.wheellines=`), or Page Up / Page Down (`mac.wheel=pages`), or nothing (`off`); a tilt wheel's pan the left
+and right arrows; `mac.wheeldir=natural` reverses. Each press is a down and an up with the keyboards' modifiers, never
+auto-repeated, at most four notches a report and never more than the ring holds. Arrow keys scroll what scrolls with
+them (lists, text that follows its insertion point, most games and browsers); programs that only scroll by their scroll
+bars do not move. Proper scroll-bar scrolling needs a Mac-side extension that clicks the bar's arrows inside the program,
+a later step. The panel has a Scroll wheel row (Arrows, Pages, Off); the choice is kept in `aurora68-pointer.txt`
+(`wheel=1`). Not yet tried with a real wheel.
+
 **Aurora68 Mouse, the control panel (1 December 2026).** A real control panel (file type `cdev`, in the System
 Folder's Control Panels; `mac/mousecp/mousecp.c`, `entry.s`, built by `tools/mac/elf2cdev.py`, the project's first):
 Modern or Classic, three sliders with tick marks (Speed 25 to 300 %, Acceleration 0 to 300 %, Steady clicks off to 10

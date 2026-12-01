@@ -10,6 +10,8 @@
   clicks, and the pointer's curve drawn live as you change them. Changes apply at once and are kept on the SD card
   (`aurora68-pointer.txt`), so they hold from the next start even with extensions off. In Extensions (to install);
   System 7 puts it into Control Panels. Mac programs and kernel.
+- **The scroll wheel scrolls.** Each notch of a Bluetooth mouse's wheel becomes three presses of the up or down arrow
+  key (or Page Up / Page Down, or nothing: Aurora68 Mouse, `mac.wheel=`); a tilt wheel gives left and right. Kernel.
 - **Bluetooth keyboards connect during the WiFi's start-up** (docs/08 item 172b). While the WiFi joins and gets its
   address, Bluetooth now keeps listening at 4.7 % of the radio instead of stopping for 10 s each time, so a keyboard
   switched on with the SE connects in under a second rather than after 10 to 20 s. Kernel.

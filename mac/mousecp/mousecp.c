@@ -18,7 +18,7 @@
 
 enum { initDev = 0, hitDev = 1, closeDev = 2, nulDev = 3, updateDev = 4, activDev = 5, deactivDev = 6, keyEvtDev = 7 };
 /* our items in 'DITL' -4064 (tools/mac/elf2cdev.py), after the Control Panel's own numItems */
-enum { I_MODERN = 1, I_CLASSIC, I_SPEED, I_ACCEL, I_STEADY, I_DEFAULTS, I_GRAPH };
+enum { I_MODERN = 1, I_CLASSIC, I_SPEED, I_ACCEL, I_STEADY, I_DEFAULTS, I_GRAPH, I_WARROWS, I_WPAGES, I_WOFF };
 
 /* the kernel's block (alice_psmac.h struct alice_pointer_set), in the card's input page */
 struct ptrset {
@@ -27,6 +27,7 @@ struct ptrset {
 	unsigned long req_seq;
 	unsigned long req_modern, req_speed, req_accel, req_drag;
 	unsigned long ack_seq, saved, moves;
+	unsigned long cur_wheel, req_wheel, wheels;   /* version 2 (the scroll wheel): 0 off, 1 arrow keys, 2 page keys */
 };
 #define PTR_MAGIC 0x41365054UL                      /* 'A6PT' */
 static volatile struct ptrset *blk(void)
@@ -49,8 +50,8 @@ static const struct slider sliders[3] = {
 static void *dlg;
 static short nitems;
 static short have;                                  /* the kernel answers with the block */
-static short modern = 1, speed = 100, accel = 100, drag = 4;
-static unsigned long seq, last_moves, light_until;
+static short modern = 1, speed = 100, accel = 100, drag = 4, wheel = 1, wheel_ok;
+static unsigned long seq, last_moves, last_wheels, light_until;
 static short light_on, saved_shown = -1, have_shown = -1;
 
 /* a line in the Pi's log through the INFO service ([MAC] Aurora68 Mouse: ...), as the drivers and the Agent write theirs */
@@ -250,6 +251,10 @@ static void draw_all(void)
 	}
 	normal();
 	MoveTo((short)(L + 8), (short)(r.top + 108)); LineTo((short)(L + 292), (short)(r.top + 108));
+	small(); TextFace(1);
+	str_at((short)(L + 10), (short)(r.top + 126), "Scroll wheel");
+	TextFace(0); normal();
+	MoveTo((short)(L + 8), (short)(r.top + 136)); LineTo((short)(L + 292), (short)(r.top + 136));
 	for (int i = 0; i < 3; i++) draw_slider(&sliders[i], 0);
 	draw_graph();
 	draw_light();
@@ -260,6 +265,9 @@ static void set_radios(void)
 {
 	SetCtlValue(item_handle(I_MODERN), modern);
 	SetCtlValue(item_handle(I_CLASSIC), !modern);
+	SetCtlValue(item_handle(I_WARROWS), wheel == 1);
+	SetCtlValue(item_handle(I_WPAGES), wheel == 2);
+	SetCtlValue(item_handle(I_WOFF), wheel == 0);
 }
 static void send(void)
 {
@@ -269,6 +277,7 @@ static void send(void)
 	b->req_speed = (unsigned long)speed;
 	b->req_accel = (unsigned long)accel;
 	b->req_drag = (unsigned long)drag;
+	b->req_wheel = (unsigned long)wheel;
 	b->req_seq = ++seq;
 }
 static void read_kernel(void)
@@ -278,6 +287,9 @@ static void read_kernel(void)
 	if (!have) return;
 	modern = (short)(b->cur_modern != 0);
 	speed = (short)b->cur_speed; accel = (short)b->cur_accel; drag = (short)b->cur_drag;
+	wheel_ok = b->version >= 2;
+	wheel = wheel_ok ? (short)b->cur_wheel : 1;
+	last_wheels = wheel_ok ? b->wheels : 0;
 	seq = b->req_seq > b->ack_seq ? b->req_seq : b->ack_seq;
 	last_moves = b->moves;
 }
@@ -323,6 +335,11 @@ long c_cdev(long message, long item, long numItems, EventRecord *ev, void *dialo
 			HiliteControl(item_handle(I_CLASSIC), 255);
 			HiliteControl(item_handle(I_DEFAULTS), 255);
 		}
+		if (!have || !wheel_ok) {
+			HiliteControl(item_handle(I_WARROWS), 255);
+			HiliteControl(item_handle(I_WPAGES), 255);
+			HiliteControl(item_handle(I_WOFF), 255);
+		}
 		have_shown = have;
 		return 0;
 	case hitDev:
@@ -334,12 +351,17 @@ long c_cdev(long message, long item, long numItems, EventRecord *ev, void *dialo
 			for (int i = 0; i < 3; i++) draw_slider(&sliders[i], 0);
 			draw_graph();
 			send();
+		} else if (item == I_WARROWS || item == I_WPAGES || item == I_WOFF) {
+			if (!wheel_ok) return 0;              /* a kernel without the wheel's field */
+			wheel = item == I_WARROWS ? 1 : item == I_WPAGES ? 2 : 0;
+			set_radios();
+			send();
 		} else if (!modern) return 0;                /* Classic: the sliders do not apply */
 		else if (item == I_SPEED) track_slider(&sliders[0]);
 		else if (item == I_ACCEL) track_slider(&sliders[1]);
 		else if (item == I_STEADY) track_slider(&sliders[2]);
 		else if (item == I_DEFAULTS) {
-			modern = 1; speed = 100; accel = 100; drag = 4;
+			modern = 1; speed = 100; accel = 100; drag = 4; wheel = 1;
 			set_radios();
 			for (int i = 0; i < 3; i++) draw_slider(&sliders[i], 0);
 			draw_graph();
@@ -351,7 +373,9 @@ long c_cdev(long message, long item, long numItems, EventRecord *ev, void *dialo
 		short h2 = b->magic == PTR_MAGIC;
 		if (h2 != have_shown) { read_kernel(); set_radios(); have_shown = have; draw_all(); return 0; }
 		if (!have) return 0;
-		if (b->moves != last_moves) { last_moves = b->moves; light_until = LM_TICKS + 20; }
+		if (b->moves != last_moves || (wheel_ok && b->wheels != last_wheels)) {
+			last_moves = b->moves; last_wheels = wheel_ok ? b->wheels : 0; light_until = LM_TICKS + 20;
+		}
 		short on = LM_TICKS < light_until;
 		if (on != light_on) { light_on = on; draw_light(); }
 		if ((short)b->saved != saved_shown && b->ack_seq == seq) draw_status();

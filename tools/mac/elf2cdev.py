@@ -27,10 +27,13 @@ MOUSE_ITEMS = [
     (USER, 70, 90, 94, 200, ''),                        # 3 I_SPEED
     (USER, 98, 90, 122, 200, ''),                       # 4 I_ACCEL
     (USER, 126, 90, 150, 200, ''),                      # 5 I_STEADY
-    (BUTTON, 166, 212, 186, 290, 'Defaults'),           # 6 I_DEFAULTS
+    (BUTTON, 194, 212, 214, 290, 'Defaults'),           # 6 I_DEFAULTS
     (USER | DISABLED, 68, 206, 150, 294, ''),           # 7 I_GRAPH
+    (RADIO, 162, 90, 178, 160, 'Arrows'),               # 8 I_WARROWS: the scroll wheel (1 December 2026): arrow keys
+    (RADIO, 162, 168, 178, 232, 'Pages'),               # 9 I_WPAGES: Page Up and Page Down
+    (RADIO, 162, 240, 178, 292, 'Off'),                 # 10 I_WOFF
 ]
-PANEL = (-1, 0, 194, 300)                               # top, left, bottom, right (left and right from X0)
+PANEL = (-1, 0, 222, 300)                               # top, left, bottom, right (left and right from X0)
 
 
 def ditl(items):

@@ -84,6 +84,8 @@ struct alice_pointer_set {
     uint32_t ack_seq;                           /* kernel: the request applied (and saved when the card allows) */
     uint32_t saved;                             /* kernel: 1 aurora68-pointer.txt holds them, 0 not (yet), 2 cannot */
     uint32_t moves;                             /* kernel: mouse reports since the start, for the panel's activity light */
+    uint32_t cur_wheel, req_wheel;              /* the scroll wheel (1 December 2026): 0 off, 1 arrow keys, 2 page keys */
+    uint32_t wheels;                            /* kernel: wheel notches since the start */
 };
 /* where an event came from (24 November 2026): each source's mouse buttons and keyboard state are kept apart and OR'd,
    and a source that goes away (a Bluetooth link down, a USB enumeration) lets go of what it held */
