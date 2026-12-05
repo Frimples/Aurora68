@@ -1,6 +1,6 @@
 # Aurora68 release notes
 
-## 0.21 — in progress (not released)
+## 0.21 — a Power Macintosh: Mac OS 9 on the SE (experimental), a modern pointer, mouse and keyboard control panels (5 December 2026)
 
 - **A Power Macintosh: Mac OS 9 on the SE (experimental, `mac.cpu=ppc`).** The kernel can now present a Power
   Macintosh G3 desktop (Beige G3, PowerPC 750) instead of the 68040 with the IIci ROM, and start Apple's own Beige
@@ -27,7 +27,9 @@
   - *Checked on hardware:* the owner's SE with a Raspberry Pi 3B, Mac OS 9.2 to the Finder from the SD card, both
     screens and the pointer (5 December 2026). Not yet: the SE's floppy and sound under Mac OS 9; a real G3's speed.
   You supply the Beige G3 ROM (79D68D63 or 78F57389, 4 MB) and Mac OS 9; `release/ppc/READ-ME-FIRST.txt` says how
-  to make the card. Kernel, Mac driver and tools.
+  to make the card; the release has its own zip for it, `AuroraPPC-0.21.zip` (the same kernel, the Power
+  Macintosh's `config.txt` and `cmdline.txt`, an empty `aurorappc-nvram.bin` for its settings). Kernel, Mac driver
+  and tools.
 - **The kernel's clock follows the SoC's system timer** once the PowerPC machine starts (`psmac_counter()`,
   docs/ppc/05 section 15): resets of the ARM counter seen on some Pis no longer stop it. The 68k machine reads the
   ARM counter as before, through the same function; it has not been retried on hardware since. Kernel.

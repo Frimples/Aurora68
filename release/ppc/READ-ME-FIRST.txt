@@ -8,14 +8,12 @@ Raspberry Pi, presenting a Power Macintosh G3 desktop ("Beige G3", a PowerPC 750
 to 9.2.2 can start. This build is for a Raspberry Pi alone: a Pi 3B (or 3B+) or a 3A+, an HDMI
 monitor, a USB keyboard and mouse, an SD card. No Macintosh and no PiStorm are needed.
 
-What has been tested: everything below in QEMU's Raspberry Pi 3 model (the ROM through Open Firmware
-to the Mac OS ROM's grey desktop with the disk icon and the question mark, the picture on the Pi's
-frame buffer, a USB keyboard typing at Open Firmware, a USB mouse moving the arrow, blocks read from
-a disk image on the SD card, the settings kept on the card). What has NOT been tested: any of it on
-a real Raspberry Pi. This card is how that gets tested. The PowerPC is an interpreter and slow: on
-a Pi 3 expect a tenth to a third of a real G3's speed, and a start that takes minutes. A translator
-that is several times faster is in this build but off by default, because it has not yet run on a
-real Pi: see mac.jit=on under Options.
+What has been tested: on a real Raspberry Pi 3B, Mac OS 9.2 started from a disk image on the SD
+card to the Finder, on a Pi alone (with the translator, mac.jit=on) and in a Macintosh SE (both
+screens). Before that, all of it in QEMU's Raspberry Pi 3 model and MAME's SE. Not yet tried: a Pi 3A+, Bluetooth, the SE's floppy
+and sound under Mac OS 9. The PowerPC is slower than a real G3: the interpreter (the default) by a
+lot, and the start takes minutes; the translator is several times faster but still being tuned, so
+it is off unless you add mac.jit=on (see Options).
 
 Setting up the SD card
 ----------------------
@@ -49,13 +47,14 @@ The same card, with one word of cmdline.txt changed: mac.board=se instead of mac
 kernel then drives the SE's own board beside everything above:
   - the SE's ADB keyboard and mouse work as the Power Macintosh's keyboard and mouse, together
     with USB ones;
-  - the SE's screen shows the Power Macintosh's picture in black and white: Open Firmware's 640 x
-    480 and Mac OS's 512 x 384 through a window of 512 x 342 that follows the pointer
-    (mac.sescreen=crop for the top left corner, =scale for the whole picture squeezed, =off to
-    leave the SE's screen alone). HDMI shows the same picture in colour at the same time; with
-    mac.console=hdmi (or mac.hdmi=log) HDMI keeps the kernel's log instead;
-  - the SE's SCSI bus is not used yet.
-This has been tested against MAME's model of the SE only, never in a real one. Please report the
+  - the SE's screen is a true 512 x 342 black-and-white monitor of Mac OS, drawn by Aurora68's own
+    display card, and the HDMI monitor is a second monitor of the same desktop at its own size
+    (mac.display2=off leaves HDMI out; mac.display=ati brings back the G3's own ATI video, shown
+    on the SE through a 512 x 342 window: mac.sescreen=pan|crop|scale|off); with mac.console=hdmi
+    (or mac.hdmi=log) HDMI keeps the kernel's log instead;
+  - the SE's SCSI bus through its 5380: a BlueSCSI's disks are found and can be started from
+    (mac.sescsi=off leaves the bus alone, =real uses it even when it looks unterminated).
+This has reached the Finder on both screens in a real SE with a Pi 3B. Please report the
 "[PPC:SE]" lines of the log (the bus test, the ADB devices found, the heartbeat's ADB and screen
 figures) and what the SE's screen shows. mac.adbtrace=40 logs the first forty ADB transfers.
 

@@ -705,6 +705,13 @@ not talking to the CPLD: seating, orientation, or the board's firmware. If the S
 stays blank while the heartbeats show bus traffic, send the log: that is the SE's real timing
 meeting a translation that has only met MAME's. Every finding goes into docs/08 on GitHub.
 
+A Power Macintosh: Mac OS 9 (experimental, new in 0.21)
+-------------------------------------------------------
+The same kernel can present a Power Macintosh G3 (Beige G3) instead of the IIci and start Mac OS 9,
+on a Pi alone or in the SE. It has its own card layout and its own zip, AuroraPPC-0.21.zip, with its
+own READ-ME-FIRST.txt: you add your own Beige G3 ROM and a Mac OS 9 disk image. Without mac.cpu=ppc in
+cmdline.txt nothing changes here. RELEASE-NOTES.md and docs/ppc/ on GitHub have the details.
+
 The SE's floppy drive (new in 0.20)
 ----------------------------------
 The SE's own floppy drive formats, reads and writes. The kernel finds the internal drive on either of
