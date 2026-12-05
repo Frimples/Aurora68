@@ -144,7 +144,9 @@ __attribute__((noinline)) double hostRoundToInteger(double value)
 #else
 
 // Any other development machine: the C library's floating-point environment
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
 
 static inline void HOST_SET_ROUNDING(uint32_t mode)
 {

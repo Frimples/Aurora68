@@ -154,7 +154,7 @@ void invalidateRange(JitState* jit, Cpu* cpu, uint32_t page, uint32_t from, uint
 }
 
 // A store to RAM through the slow path, a device's DMA, or (in the lockstep check) any store
-void pageWritten(Cpu* cpu, uint32_t physical, uint32_t size)
+[[maybe_unused]] void pageWritten(Cpu* cpu, uint32_t physical, uint32_t size)
 {
     JitState* jit = JIT_OF(cpu);
     JitCheck* check = &jit->check;
@@ -597,7 +597,7 @@ void checkBlock(JitState* jit, Cpu* cpu, const JitBlock* block)
 }
 
 // Runs the guest until stop_at, in place of cpuRun's inner loop
-void jitRun(Cpu* cpu)
+[[maybe_unused]] void jitRun(Cpu* cpu)
 {
     JitState* jit = JIT_OF(cpu);
     if (cpu->trace_insn != nullptr) {
