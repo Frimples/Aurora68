@@ -17,6 +17,47 @@ Debian m68k Linux starts directly, without Mac OS, with `mac.linux=vmlinux` (and
 since 0.20, experimental): `docs/27-linux.md` is its record, and `tools/linux/` builds the kernel and a Debian disk image on a
 Mac with OrbStack or Docker Desktop (`build-debian-image.sh`, the kernel's configuration `aurora68.config`).
 
+## The Power Macintosh (read this first)
+The Power Macintosh (developed as "AuroraPPC", merged into Aurora68 for 0.21) sits beside the 68k machine in this
+tree. The goal is Mac OS 9.2.2 on the SE through an emulated Power Macintosh G3 desktop (Beige G3, PowerPC
+750). `docs/ppc/01-architecture.md` is the plan and the record (decisions, the core's design, tests, the kernel
+hook, what is next); `docs/ppc/02-gossamer.md` the machine's chips. Everything below this section is Aurora68's
+and still true of the 68k machine, which the kernel remains without `mac.cpu=ppc`.
+- The PowerPC core and machine: `emu68/src/ppcsys/*.cpp`, headers in `emu68/include/emu68/ppc/`. Portable C++
+  with no run-time library (only memcpy/memset/memcmp), compiled into the psmac kernel and natively. **This code
+  follows Emu68's own guide, `emu68/CODING_STYLE.md`, in full** (the owner's decision, 4 December 2026):
+  namespace `Emu68::PPC`, camelCase functions, PascalCase structs and enums, snake_case variables,
+  SCREAMING_SNAKE_CASE constants, `int* p`, `#pragma once`, braces everywhere.
+- The translator (JIT) for the PowerPC: `emu68/src/ppcsys/jit.cpp` (dispatcher, block table, invalidation, the
+  lockstep check) and `jit_translate.cpp` (code generator), headers `jit*.hpp`; `docs/ppc/08-speed.md` sections
+  4-6 are its record and design. Harness: `run_gossamer -jit` (`-jit-check` compares every block with the
+  interpreter, `-histogram N` lists what the interpreter still runs, `-jit-trace` logs every block translated and every flush, `-jit-dump FILE` writes the code memory for a disassembler, `-jit-code MIB` sizes it as `mac.jitmb=` does; section 7 is the code-size record), `test_cpu VECTORS -jit`; kernel:
+  `mac.jit=on|check`, off by default until tried on a real Pi. A change to the interpreter's SPR or
+  instruction semantics must be mirrored in the translator (its `mfspr`/`mtspr` whitelists name their
+  sources) and checked with `-jit-check` over the CD start.
+- Disks: `docs/ppc/03-disk.md` (ATA, DBDMA, the ATAPI CD-ROM drive, what the ROM's `.ATALoad` wants of a disk,
+  `tools/ppc/mkdisk.py`); `docs/ppc/media.md` tells the owner what media to bring and what to do with it.
+- Mac OS 9 from the install CD: `docs/ppc/07-macos9.md` (to the Finder and the installer; LocalTalk on the ESCC,
+  the kernel's idle task, `run_gossamer`'s `-fixed-clock` and `-click-at`, the 68k registers in the ROM's emulator).
+- The kernel hook: `emu68/src/psmac/psmac_ppc.cpp` (`mac.cpu=ppc`). It must not include `<string.h>` together
+  with `support.h` (their declarations clash in C++).
+  `docs/ppc/05-kernel.md` is its record: the cores, memory, USB input, pacing, the SD card, HDMI, and the card
+  for a Pi alone (`tools/ppc/mkrelease.sh`, `release/ppc/`).
+  In an SE (`mac.board=se mac.cpu=ppc`): `psmac_ppc_se*.cpp` and `psmac_ppc_scsi.cpp`; `docs/ppc/06-se.md` is the record,
+  with the MAME testbed's build (`macse_ps`) and `mame/ppc_se_input.lua`.
+- Native build and tests: `make -C tools/ppchost` (programs in `build/ppchost/`); `make -C tools/ppchost test
+  VECTORS=<dir>` with DingusPPC's `cpu/ppc/test` directory as the vectors (GPL-3.0: test data only, cloned
+  outside this repository). Expected: integer 5620 of 5620, floating point 22 known differences.
+- The kernel on a Mac: the image `aurorappc-dev` (`docker build -t aurorappc-dev dev`), then
+  `docker run --rm -v "$PWD":/work -w /work aurorappc-dev bash -lc 'cmake -S /work/emu68 -B /work/build/psmac
+  -DCMAKE_TOOLCHAIN_FILE=/work/emu68/toolchains/aarch64-linux-gnu-13.cmake -DTARGET=raspi64 -DVARIANT=psmac
+  -DCMAKE_BUILD_TYPE=Release && cmake --build build/psmac -j8 && gunzip -kf build/psmac/Emu68.img.gz'`
+  (absolute paths for cmake; the build tree is `build/psmac`, git-ignored).
+- Inputs that are never committed: `rom/original/PowerMacG3_79D68D63.rom` (the target),
+  `rom/original/PowerMac6100_9FEB69B3.rom` (not the target), `inputs/` (the Mac OS 9.2.2 installer).
+- DingusPPC, QemuMacDrivers and SheepShaver are GPL: read them as documentation of the hardware, copy nothing.
+- The README keeps the form of Aurora68's (the owner's requirement).
+
 ## What this is
 A Raspberry Pi in a Macintosh SE's 68000 socket (a PiStorm) runs Emu68, presents a 68040 (which Mac software sees as a 68030: the ROM's CPUFlag is 3, docs/08 "Note on the CPU model"), boots
 Apple's Macintosh IIci ROM (32-bit clean, Slot Manager) instead of the SE's, keeps the SE's own

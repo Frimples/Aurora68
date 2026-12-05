@@ -763,7 +763,7 @@ static int convert_start(void)
     return 1;
 }
 /* one band; the frame's end counts it */
-static uint64_t cnt_now(void) { uint64_t t; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t)); return t; }
+static uint64_t cnt_now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static void convert_band(void)
 {
     /* a turned band twice as tall: each of its columns is one run along a VideoCore row, flushed on its own,
@@ -804,7 +804,7 @@ static uint32_t psmac_display_floppy_holds;      /* times the HDMI picture waite
 void psmac_display_poll(void)
 {
     if (!vcs) return;
-    uint64_t now; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(now));
+    extern uint64_t psmac_counter(void); uint64_t now = psmac_counter();
     uint64_t hz; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
     if (!next_tick) { next_tick = now + hz / 60; return; }
     volatile struct psmb_display *vd = vcs->disp;

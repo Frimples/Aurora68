@@ -41,7 +41,7 @@ extern int alice_mbox_once(uint32_t tag, uint32_t a, uint32_t b, uint32_t out[2]
 #define POWER_RETRY_MS     100u     /* the WiFi had the mailbox: soon again */
 #define POWER_GIVE_UP      3        /* failed calls in a row before the watch stops */
 
-static inline uint64_t gt_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t gt_now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t gt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v & 0xffffffffu; }
 
 static int state;                   /* 0 not started, 1 watching, 2 off or not answered */

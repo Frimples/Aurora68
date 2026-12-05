@@ -97,7 +97,7 @@ static void mmio_write(void *ctx, uint32_t r, uint32_t v)
     *(volatile uint32_t *)((uintptr_t)ctx + r) = __builtin_bswap32(v);
     __asm__ volatile("dsb oshst" ::: "memory");
 }
-static inline uint64_t now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t hz(void)  { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 /* A wait of the USB code. On core 1 (the start, and every later enumeration) the sound output is fed
    meanwhile (psmac_audio.c): an enumeration holds core 1 for a second, and most of it is in here. */

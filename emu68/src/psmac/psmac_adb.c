@@ -254,7 +254,8 @@ static int lines_state(void) { return (((mx.orb & mx.ddrb) | ~mx.ddrb) >> 4) & 3
 static int isolated(void) { return mx.phase == PH_KICK || mx.phase == PH_VXFER; }
 int psmac_adb_on(void) { return mx.on; }
 int psmac_adb_irq(void) { return mx.on && mx.vflag && (mx.ier & 4); }
-int psmac_adb_takes_input(void) { return mx.on; }
+extern int psmac_ppc_active(void); extern void psmac_ppc_input(uint32_t type, int32_t a, int32_t b, int32_t c);   /* AuroraPPC: the Power Macintosh's ADB keyboard and mouse (psmac_ppc_input.cpp) */
+int psmac_adb_takes_input(void) { return mx.on || psmac_ppc_active(); }
 int psmac_adb_found(void) { return mx.on && kb.d.seen && ms.d.seen; }   /* the host has found both (the testbed's script waits for it) */
 
 static void listen_finish(void)
@@ -537,6 +538,7 @@ void psmac_adb_service(void)
 /* ---- events from the Pi's keyboards and mice (alice_psmac.c: what would have gone into .PiInput's ring) ---- */
 void psmac_adb_input(uint32_t type, int32_t a, int32_t b, int32_t c)
 {
+    if (psmac_ppc_active()) { psmac_ppc_input(type, a, b, c); return; }
     if (!mx.on) return;
     psmac_se_plus_lock();
     switch (type) {

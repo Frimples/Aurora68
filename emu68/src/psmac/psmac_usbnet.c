@@ -77,7 +77,7 @@ const struct frf_dwc2_ops *psmac_usb_ops(void);
 void psmac_netprobe_tx(int unit, const volatile uint8_t *f, uint32_t len, int stage);
 void psmac_netprobe_rx(int unit, const volatile uint8_t *f, uint32_t len, uint32_t slot, volatile uint32_t *rx_tail);
 
-static inline uint64_t now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t hz(void)  { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t now_ms(void) { return (uint32_t)(now() / (hz() / 1000u)); }
 

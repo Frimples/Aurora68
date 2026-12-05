@@ -94,7 +94,7 @@ const char *psmac_option(const char *key);
 extern int psmac_audio_poll(void);
 void psmac_usb_ask_enumeration(const char *why);
 
-static inline uint64_t now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t hz(void)  { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t ms(void) { return (uint32_t)(now() / (hz() / 1000u)); }
 /* every wait on core 1 keeps the sound output fed (psmac_audio.c) */
@@ -115,6 +115,8 @@ static int mode_get(void)
         mode = !o ? MODE_HFS : !strncmp(o, "off", 3) ? MODE_OFF : !strncmp(o, "all", 3) ? MODE_ALL : MODE_HFS;
         if (o && strncmp(o, "off", 3) && strncmp(o, "all", 3) && strncmp(o, "on", 2))
             kprintf("[USB] mac.usbdisk=%s not understood: on, all or off; on it is\n", o);
+        { extern int psmac_ppc_active(void);            /* AuroraPPC: the sticks are PiDisk volumes of the 68k Macintosh, which is not there */
+          if (psmac_ppc_active()) mode = MODE_OFF; }
         if (mode == MODE_OFF)
             kprintf("[USB] disks: off (mac.usbdisk=off): USB flash drives are left alone\n");
     }

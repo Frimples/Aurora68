@@ -36,7 +36,7 @@ static uint8_t *win;               /* kernel alias of the window */
 static uintptr_t win_phys, ram_phys; static uint32_t ram_size;
 static uint64_t t0;
 
-static inline uint64_t cnt_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0":"=r"(v)); return v; }
+static inline uint64_t cnt_now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t cnt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(v)); return v; }
 
 /* ---- 68k logical buffer access (page by page through the MMU shim) ---- */
@@ -459,6 +459,7 @@ static void netfile_open(struct netfile *f, const char *key)
     kprintf("[PSMAC:MBOX] %s: %s (%s.tx/.rx) %s\n", key, base, base, f->up ? "up" : "unavailable");
 }
 static void net_init(void) { netfile_open(&nf[0], "mac.net"); netfile_open(&nf[1], "mac.wifinet"); }
+void psmac_mbox_net_open(void) { net_init(); }   /* AuroraPPC (mac.cpu=ppc, psmac_ppc.cpp): no mailbox is made there, but the testbed's network files are wanted */
 /* one record from a pair's rx file into buf: the frame's length, 0 if none (or none that fits) */
 static int netfile_recv(struct netfile *f, uint8_t *buf, uint32_t max)
 {

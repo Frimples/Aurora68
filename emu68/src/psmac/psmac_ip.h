@@ -59,6 +59,7 @@ struct ipk_info {
     const char *phase;                          /* "no link", "DHCP", "bound", "static", "shared" */
 };
 void psmac_ip_info(struct ipk_info *out);
+int  psmac_ip_address(uint8_t out[4]);          /* the address in use, 0 while there is none */
 void psmac_ip_report(void);                     /* the heartbeat's [REMOTE] line, when something changed */
 const char *psmac_ip_name(void);                /* the mDNS host name, without .local */
 

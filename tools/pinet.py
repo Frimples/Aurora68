@@ -42,7 +42,8 @@ replies to .rx. Two modes:
                             so the Chooser's AppleShare list shows NAME. AppleTalk frames are
                             decoded in the log either way.
                             The kernel's own address (the remote control, docs/13): a DHCP client
-                            whose host name starts with "aurora68" gets 192.168.N.3, everyone else
+                            whose host name starts with "aurora68" (or "aurorappc", the Power Macintosh's
+                            kernel, docs/ppc/05-kernel.md section 13) gets 192.168.N.3, everyone else
                             192.168.N.2 as before. PINET_KERNEL=PORT: the host reaches the kernel's
                             HTTP server there: a connection to 127.0.0.1:PORT becomes a TCP connection
                             from the peer to the kernel's address on port 80 (PINET_KERNEL_TO=8068
@@ -432,7 +433,7 @@ def peer(frame):
                         k += 2 + req[k + 1]
                 # the Pi's kernel (the remote control, docs/13) asks with its own host name: .3, so that
                 # the Mac keeps .2 whichever asks first; on the WiFi both have the same MAC address
-                is_kernel = hostname.lower().startswith(b'aurora68')
+                is_kernel = hostname.lower().startswith((b'aurora68', b'aurorappc'))
                 if is_kernel:
                     rep[16:20] = kernel['ip']; kernel['mac'] = src
                 vend = bytes([99, 130, 83, 99])

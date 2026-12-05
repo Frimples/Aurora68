@@ -23,6 +23,10 @@
 #                     4B): the .bin, .txt and .clm_blob from RPi-Distro/firmware-nonfree, the .hcd
 #                     from RPi-Distro/bluez-firmware. The kernel takes the WiFi set by the chip's id
 #                     and the Bluetooth one by the board, so one container serves every board.
+# AuroraPPC: when the ROM given to --container is a 4 MB Power Macintosh ROM (PowerMacG3_79D68D63.rom,
+# or 78F57389), the container is made of that ROM and the firmware alone (a Power Macintosh takes no
+# declaration ROM, and its disk image stays in the card's root), and overlays/disable-bt.dtbo is fetched
+# as well, which AuroraPPC's config.txt uses for the serial log (docs/ppc/05-kernel.md, section 10).
 # Every file is fetched by its real path at a pinned commit and checked against its SHA-256 (the
 # brcm/ names in firmware-nonfree are symbolic links: a raw download of one is a 31-byte path, not
 # firmware). Nothing of Apple's is downloaded: the Macintosh IIci ROM and the system software are
@@ -78,6 +82,19 @@ while [ $# -gt 0 ]; do
 done
 
 command -v curl > /dev/null 2>&1 || { echo "curl is needed (macOS and most Linux systems have it)"; exit 1; }
+# a 4 MB ROM is a Power Macintosh's (AuroraPPC); the IIci's is 512 KB
+PPC=0
+if [ -n "$ROM" ]; then
+    for f in "$DIR/$ROM" "$ROM"; do
+        if [ -f "$f" ] && [ "$(wc -c < "$f" | tr -d ' ')" = "4194304" ]; then PPC=1; fi
+    done
+fi
+if [ $PPC = 1 ]; then
+    LIST="$LIST
+o $FW/overlays/disable-bt.dtbo ea69d22dedc607fee75eec57d8a4cc0f0eab93cd75393e61a64c49fbac912d02
+"
+    mkdir -p "$DIR/overlays" || exit 1
+fi
 if command -v sha256sum > /dev/null 2>&1; then SHA="sha256sum"
 elif command -v shasum > /dev/null 2>&1; then SHA="shasum -a 256"
 else SHA=""; echo "(no sha256sum or shasum here: sizes are checked, checksums are not)"; fi
@@ -89,7 +106,7 @@ mkdir -p "$DIR/wifi-firmware" || exit 1
 echo "$LIST" | while read -r where url want; do
     [ -n "$url" ] || continue
     name=${url##*/}
-    if [ "$where" = "w" ]; then dest="$DIR/wifi-firmware/$name"; else dest="$DIR/$name"; fi
+    if [ "$where" = "w" ]; then dest="$DIR/wifi-firmware/$name"; elif [ "$where" = "o" ]; then dest="$DIR/overlays/$name"; else dest="$DIR/$name"; fi
     if [ -f "$dest" ] && [ -n "$SHA" ] && [ "$(sum_of "$dest")" = "$want" ]; then
         printf '  kept   %8s  %s\n' "$(size_of "$dest")" "${dest#$DIR/}"
         continue
@@ -133,6 +150,20 @@ $W/brcmfmac43436-sdio.bin $W/brcmfmac43436-sdio.txt $W/brcmfmac43436-sdio.clm_bl
 $W/brcmfmac43436s-sdio.bin $W/brcmfmac43436s-sdio.txt \
 $W/cyfmac43455-sdio-standard.bin $W/brcmfmac43455-sdio.txt $W/cyfmac43455-sdio.clm_blob $W/BCM4345C0.hcd $W/BCM4345C5.hcd"
 [ -n "$DECLROM" ] || DECLROM=aurora68.declrom
+if [ $PPC = 1 ]; then
+    # AuroraPPC: the ROM and the firmware; no declaration ROM, and disk images stay in the card's root
+    command -v python3 > /dev/null 2>&1 || { echo "python3 is needed for make-container.py"; exit 1; }
+    echo
+    echo "All files present and checked."
+    echo "== making aurora68.cpio (the Power Macintosh ROM and the Pi's WiFi and Bluetooth firmware)"
+    # shellcheck disable=SC2086
+    (cd "$DIR" && python3 make-container.py -o aurora68.cpio "$ROM" $WIFI) || exit 1
+    [ -z "$DISKS" ] || echo "(disk images are not put into the container: leave them in the card's root:$DISKS)"
+    echo
+    echo "The card is ready: put it in the Pi. A Mac OS disk image (.img, .hda, .dsk) in the card's root is"
+    echo "the Macintosh's hard disk; READ-ME-FIRST.txt says what the first start looks like."
+    exit 0
+fi
 echo
 echo "All files present and checked. The boot files are in the card's root; the WiFi and Bluetooth"
 echo "firmware in wifi-firmware/ goes into the container (about 3 MB for every board's set):"

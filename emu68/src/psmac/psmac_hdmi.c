@@ -56,7 +56,7 @@ extern uint32_t psmac_vc_setup(uint32_t w, uint32_t h, uint32_t depth, void **fb
 extern void *framebuffer;
 extern uint32_t pitch, fb_width, fb_height;
 
-static inline uint64_t now_t(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now_t(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t hz_t(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t secs(void) { return (uint32_t)(now_t() / hz_t()); }
 

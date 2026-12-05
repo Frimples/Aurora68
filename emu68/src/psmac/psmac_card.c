@@ -112,7 +112,7 @@ void sprintf(char *buf, const char *format, ...);        /* support.c */
 
 static inline uint32_t r(uint32_t o) { return rd32le(SDH + o); }
 static inline void w(uint32_t o, uint32_t v) { wr32le(SDH + o, v); }
-static inline uint64_t cnt(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t cnt(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t ms(void) { return (uint32_t)(cnt() / (frq() / 1000u)); }
 /* The Bluetooth UART beside the card (bt_pi.c bt_pi_uart_pump): its 16-byte FIFO fills in 1.4 ms and the Pi 3B's chip
@@ -487,6 +487,12 @@ static int is_image_name(const char *s, uint32_t size)
     if (lower(s[0]) == 'k' && lower(s[1]) == 'e' && lower(s[2]) == 'r' && lower(s[3]) == 'n' && lower(s[4]) == 'e' && lower(s[5]) == 'l') return 0;
     return ends_ci(s, ".img") || ends_ci(s, ".hda") || ends_ci(s, ".image") || ends_ci(s, ".hfv") || ends_ci(s, ".dsk");
 }
+/* AuroraPPC: a CD image for the Power Macintosh's CD-ROM drive (psmac_card_ppc_file, pass 3) */
+static int is_cd_name(const char *s, uint32_t size)
+{
+    if (size < (1u << 20) || (s[0] == '.' && s[1] == '_')) return 0;
+    return ends_ci(s, ".iso") || ends_ci(s, ".toast") || ends_ci(s, ".cdr");
+}
 static int find_sector(uint32_t lba, void *vctx)
 {
     struct find_ctx *x = vctx;
@@ -508,7 +514,9 @@ static int find_sector(uint32_t lba, void *vctx)
         if (e[8] != ' ') { sn[n++] = '.'; for (int k = 8; k < 11 && e[k] != ' '; k++) sn[n++] = (char)e[k]; }
         sn[n] = 0;
         const char *shown = x->lfn_ok ? x->lfn : sn;
-        int hit = x->name ? name_eq(sn, x->name) || (x->lfn_ok && name_eq(x->lfn, x->name)) : is_image_name(shown, le32(e + 28)) && !image_taken(shown)
+        int hit = x->name ? name_eq(sn, x->name) || (x->lfn_ok && name_eq(x->lfn, x->name))
+                  : x->pass == 3 ? is_cd_name(shown, le32(e + 28))      /* AuroraPPC: the first CD image */
+                  : is_image_name(shown, le32(e + 28)) && !image_taken(shown)
                   && (x->pass != 1 || !aurora_image(shown)) && (x->pass != 2 || aurora_image(shown));
         if (hit && !x->name) { unsigned k = 0; while (shown[k] && k < sizeof x->found - 1) { x->found[k] = shown[k]; k++; } x->found[k] = 0; }
         x->lfn_ok = 0;
@@ -1961,6 +1969,24 @@ static int scsi_serve(const char *name, const struct cfile *f, int writable)
             !writable ? ", read only" : m->ok ? ", changes written back to it" : ", locked (mac.card=ro)");
     return h;
 }
+/* AuroraPPC (psmac_ppc_storage.cpp, docs/ppc/05-kernel.md): a file of the card's root for the PowerPC machine, its
+   disk or its NVRAM, served in place through the cache above as the virtual SCSI devices' files are, and read and written
+   with psmac_card_img_io. name 0: the first disk image in the root (is_image_name), its name into found. Called on core 0
+   before the service cores look at the card (the early look mounts it; card_start takes that over). The handle, or -1 */
+int psmac_card_early(void);
+int psmac_card_ppc_file(const char *name, int writable, uint32_t *size, char *found, uint32_t found_max)
+{
+    struct cfile f; struct find_ctx x; x.name = name; x.out = &f; x.lfn_ok = 0; x.pass = 0; x.found[0] = 0;
+    if (name && name[0] == '*') { x.name = 0; x.pass = 3; name = 0; }   /* "*cd": the first CD image (.iso, .toast, .cdr) instead of the first disk image */
+    if (psmac_card_early()) return -1;
+    { const char *o = psmac_option("mac.card"); sd.ro = o && o[0] == 'r' && o[1] == 'o'; }
+    if (root_walk(find_sector, &x) != 1 || f.clus < 2 || f.size < 512) return -1;
+    int h = scsi_serve(name ? name : x.found, &f, writable);
+    if (h < 0) return -1;
+    if (size) *size = f.size;
+    if (found && found_max) { uint32_t k = 0; const char *n = imgs[h].name; while (n[k] && k + 1 < found_max) { found[k] = n[k]; k++; } found[k] = 0; }
+    return h;
+}
 static void scsi_scan(void)
 {
     extern int psmac_board_solo;
@@ -2296,6 +2322,8 @@ static void card_start(void)
     pairings_load();
     pram_load();
     macip_load();
+    { extern int psmac_ppc_active(void);               /* AuroraPPC: no 68k Macintosh to load disk images for; the PowerPC machine's files are served in place (psmac_card_ppc_file) */
+      if (psmac_ppc_active()) { fl.img = -1; return; } }
     if (psmac_recovery_on()) {
         /* Aurora68 Setup and Recovery: no disk image loaded, nothing of the Mac's written, and aurora68.log left as
            the last start wrote it, since the recovery page shows it */

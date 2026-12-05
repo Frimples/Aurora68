@@ -179,3 +179,16 @@ mac/build/kbdcp.elf
 mac/build/pisound.o
 mac/build/sound_icon.bin
 mac/build/pointer_test
+
+# AuroraPPC: local inputs and build trees, never committed
+/inputs/
+/build/
+.DS_Store
+# Apple media the owner supplies
+*.iso
+*.toast
+*.cdr
+
+# Local material, never committed
+/photos/
+*.sit

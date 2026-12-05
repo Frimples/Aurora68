@@ -78,7 +78,7 @@ static void ncopy(volatile void *dst, const volatile void *src, uint32_t n)
 }
 
 /* ---- time ---------------------------------------------------------------- */
-static inline uint64_t ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 uint32_t wifi_usecs(void) { return (uint32_t)(ticks() / (tick_hz() / 1000000u)); }
 static uint32_t now_ms(void) { return (uint32_t)(ticks() / (tick_hz() / 1000u)); }

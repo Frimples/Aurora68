@@ -105,7 +105,7 @@ int psmac_display_vc(uint8_t **fb, uint32_t *pitch, uint32_t *w, uint32_t *h, in
 void psmac_se_mark(const uint8_t *frame, uint32_t width, uint32_t height, uint32_t rowbytes, uint32_t depth);
 extern const uint8_t topaz8_chardata[]; extern const uint32_t topaz8_charloc[]; extern const int modulo;
 
-static inline uint64_t now_ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now_ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t now_ms(void) { return (uint32_t)(now_ticks() / (tick_hz() / 1000u)); }
 static unsigned slen(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }

@@ -2545,6 +2545,7 @@ void psmac_se_service(void)
 {
     if (psmac_board_solo) { psmac_solo_service(); return; }
     if (!psmac_board_se) return;
+    { extern int psmac_ppc_active(void); if (psmac_ppc_active()) goto rows; }   /* AuroraPPC: only the screen's rows; the chips above are the kernel's own business there (psmac_ppc_se.cpp) */
     if (psmac_mmu_views_apart()) { level_lock(); store_level(se_wire_ipl); level_unlock(); }   /* the storm guard's clock (irq_guard): judged on every turn, not only on bus cycles */
     if (scc_quiet_wanted) {
         scc_quiet_wanted = 0;
@@ -2553,6 +2554,7 @@ void psmac_se_service(void)
     psmac_adb_service();                          /* a virtual ADB device with something for an idle host (psmac_adb.c) */
     snd_service();                                /* the speaker first: its halves have deadlines, the rows do not */
     spd_service();                                /* the 400K drive's speed, when a seek has asked for another zone */
+rows:
     psmac_errand(PSMAC_ERR_LOOP);
     /* While the floppy is in use (an IWM access within 5 ms) the rows and their check wait: they have no
        deadline, and the driver's next nibble does (docs/08 item 146). Changed rows stay marked. */
@@ -2768,6 +2770,8 @@ void psmac_se_start(void)
     se_ram_lines();
     shadow_valid = 0;
     for (uint32_t w = 0; w < (SE_ROWS + 31) / 32; w++) dirty[w] = 0;
+    { extern int psmac_ppc_active(void);          /* AuroraPPC (mac.cpu=ppc): no IIci ROM drives this board; the kernel does, from here on (psmac_ppc_se.cpp, docs/ppc/06-se.md) */
+      if (psmac_ppc_active()) { __asm__ volatile("dmb ish" ::: "memory"); se_ready = 1; return; } }
     static const char *const orig_name[] = { "Macintosh Plus", "Macintosh 128K", "Macintosh 512K", "Macintosh 512Ke" };
     kprintf("[PSMAC:SE] board layer up: %s memory %u KB, screen buffer at $%06x, VIA $EFE1FE, SCC $9FFFF8/$BFFFF9, %s, IWM $DFE1FF; RBV, ASC, VDAC answered here%s\n",
             psmac_board_plus ? orig_name[psmac_board_orig & 3] : "SE", se_ram_kb, psmac_se_fb_base(),

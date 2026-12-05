@@ -69,6 +69,9 @@ struct psmac_core0 {
     char fatal[480];
 };
 extern struct psmac_core0 psmac_core0;
+/* The kernel's reset-proof clock in generic-counter ticks (psmac_boot.c) */
+uint64_t psmac_counter(void);
+void psmac_counter_use_timer(void);
 static inline uint64_t psmac_core0_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(v)); return v; }
 #define PSMAC_CORE0_IN(w, x, y) do { psmac_core0.a = (x); psmac_core0.b = (y); psmac_core0.since = psmac_core0_now(); \
         psmac_core0.what = (w); } while (0)

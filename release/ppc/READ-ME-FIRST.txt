@@ -1,0 +1,191 @@
+AuroraPPC - read me first
+=========================
+
+What this is
+------------
+AuroraPPC is Aurora68 with a Power Macintosh instead of the Macintosh IIci: the same kernel on a
+Raspberry Pi, presenting a Power Macintosh G3 desktop ("Beige G3", a PowerPC 750) so that Mac OS up
+to 9.2.2 can start. This build is for a Raspberry Pi alone: a Pi 3B (or 3B+) or a 3A+, an HDMI
+monitor, a USB keyboard and mouse, an SD card. No Macintosh and no PiStorm are needed.
+
+What has been tested: everything below in QEMU's Raspberry Pi 3 model (the ROM through Open Firmware
+to the Mac OS ROM's grey desktop with the disk icon and the question mark, the picture on the Pi's
+frame buffer, a USB keyboard typing at Open Firmware, a USB mouse moving the arrow, blocks read from
+a disk image on the SD card, the settings kept on the card). What has NOT been tested: any of it on
+a real Raspberry Pi. This card is how that gets tested. The PowerPC is an interpreter and slow: on
+a Pi 3 expect a tenth to a third of a real G3's speed, and a start that takes minutes. A translator
+that is several times faster is in this build but off by default, because it has not yet run on a
+real Pi: see mac.jit=on under Options.
+
+Setting up the SD card
+----------------------
+The same four steps as an Aurora68 card (4 and 5 are optional).
+  1. Format a microSD card as one FAT32 partition (any size from 1 GB; large enough for your disk
+     image) and unzip everything from this zip into the card's root folder.
+  2. Copy your own Power Macintosh G3 ROM into the card's root as PowerMacG3_79D68D63.rom (the
+     desktop G3's 4 MB ROM, checksum 79D68D63; 78F57389 is taken too, under any name ending in
+     .rom). It is Apple's and is never downloaded.
+  3. From a terminal in the card's root folder (macOS or Linux; on Windows use WSL):
+
+        sh get-firmware.sh --container PowerMacG3_79D68D63.rom
+
+     It fetches the Raspberry Pi's boot files and the WiFi and Bluetooth firmware, checks each one,
+     and makes aurora68.cpio (the container: your ROM and the firmware) with make-container.py.
+     Python 3 and curl are all it needs. Run it again and it keeps what is already right.
+  4. Optional: copy a Mac OS disk image into the card's root (a hard disk image with an Apple
+     partition map, named anything ending in .img, .hda, .dsk, .image or .hfv, 1 MB or more). The
+     first one found is the Macintosh's hard disk; it is read and written in place, so it can be as
+     large as the card allows (4 GB at most, FAT32's limit) whatever the Pi's memory. cmdline.txt
+     is ready as shipped; mac.hd=NAME chooses an image by name.
+  5. Optional: copy a Mac OS install CD's image into the card's root (a plain image of the disc's
+     2048-byte sectors, named anything ending in .iso, .toast or .cdr, 1 MB or more). The first one
+     found is the disc in the Macintosh's CD-ROM drive, read only; mac.cd=NAME chooses one by name,
+     mac.cd=off takes the drive away. The log says which file became which drive.
+Put the card in the Pi, connect the monitor, keyboard and mouse, and power it.
+
+In a Macintosh SE (a PiStorm in the SE's processor socket)
+---------------------------------------------------------
+The same card, with one word of cmdline.txt changed: mac.board=se instead of mac.board=solo. The
+kernel then drives the SE's own board beside everything above:
+  - the SE's ADB keyboard and mouse work as the Power Macintosh's keyboard and mouse, together
+    with USB ones;
+  - the SE's screen shows the Power Macintosh's picture in black and white: Open Firmware's 640 x
+    480 and Mac OS's 512 x 384 through a window of 512 x 342 that follows the pointer
+    (mac.sescreen=crop for the top left corner, =scale for the whole picture squeezed, =off to
+    leave the SE's screen alone). HDMI shows the same picture in colour at the same time; with
+    mac.console=hdmi (or mac.hdmi=log) HDMI keeps the kernel's log instead;
+  - the SE's SCSI bus is not used yet.
+This has been tested against MAME's model of the SE only, never in a real one. Please report the
+"[PPC:SE]" lines of the log (the bus test, the ADB devices found, the heartbeat's ADB and screen
+figures) and what the SE's screen shows. mac.adbtrace=40 logs the first forty ADB transfers.
+
+What is in the zip
+------------------
+  kernel8.img            the kernel (the Emu68 fork, build variant psmac): the same one as Aurora68's
+  config.txt             the Pi firmware's settings: Aurora68's, with the serial port's overlay, a
+                         1024 x 768 HDMI mode and no PiDisplay include
+  cmdline.txt            the kernel's options: enable_cache debug mac.board=solo mac.cpu=ppc bt=off wifi=off
+  aurorappc-nvram.bin    the Macintosh's NVRAM, parameter RAM and clock (16 KB, empty at first).
+                         Leave it in the card's root: without it the settings are forgotten at
+                         power-off. Delete it and unzip a fresh one to start from the defaults
+  get-firmware.sh        fetches every third-party file the card needs and makes the container
+  make-container.py      builds aurora68.cpio (get-firmware.sh calls it)
+  LICENSES/              MPL-2.0 (Emu68, Aurora68, AuroraPPC) and GPL-2.0 (the Alice68 modules)
+
+What the first start should look like
+-------------------------------------
+On HDMI:
+  - The firmware's rainbow square for a moment, then the kernel's splash (a logo and the line
+    "Starting the Power Macintosh G3..."). F12 on the USB keyboard shows the kernel's log over
+    the splash while it is up.
+  - Within some seconds the screen goes black and then white: Open Firmware has set 1024 x 768.
+    The very first start with an empty aurorappc-nvram.bin takes a little longer (Open Firmware
+    writes its defaults).
+  - Then the Mac OS ROM takes over at 832 x 624: a grey patterned desktop with an arrow that
+    follows the mouse. Without a disk image, or with one it cannot start from, a disk icon with a
+    flashing question mark stays in the middle. With a startable Mac OS disk image: the smiling
+    Macintosh and "Welcome to Mac OS" (never seen here: no startable image was at hand).
+  In QEMU the desktop appears after about 200 million instructions, 20 seconds at its 10 million a
+  second. A Pi 3's speed is not known; the log says it.
+On the serial console (GPIO 14 TXD, GPIO 15 RXD, ground; 3.3 V, 115200 8N1):
+  - "[BOOT]" lines, then "[PPC] AuroraPPC: mac.cpu=ppc, a Power Macintosh G3 ..."
+  - "[CARD] ... the card is mounted", "[PPC] settings: aurorappc-nvram.bin on the card",
+    "[PPC] hard disk (IDE 0, drive 0): NAME on the card, N MB" (or the line saying there is none)
+  - "[PPC] memory: ..." with the arithmetic: 768 MiB for the Macintosh on a 3B, 264 on a 3A+
+  - "[PPC] speed: the interpreter runs N thousand instructions a second on this Pi ..."
+  - "[USB] start rc=0: 1 keyboard, 1 mouse ..." and the keyboard's line
+  - "[PPC] display: the Macintosh's screen is on HDMI, 1024x768 ..." then "832x624"
+  - every five seconds "[PPC] heartbeat: ..." with the instruction count, the program counter,
+    how much of the time the PowerPC slept, the keys and mouse movements that arrived, the disk
+    blocks read and written, and the display's frames.
+
+To stop at Open Firmware (a prompt on the screen, typed at with the USB keyboard): add
+mac.of=auto-boot?=false to cmdline.txt (one line, words separated by spaces). "3 4 + ." and Return
+should answer "7 ok"; "dev / ls" lists the machine; "boot" goes on to Mac OS. Take the word out again
+and add mac.of=auto-boot?=true once to return to the normal start. With mac.display=off Open
+Firmware's console is the serial port instead (typing over the serial cable works).
+
+What to report back
+-------------------
+Please send, for a Pi 3B and for a 3A+ if you have both:
+  1. The serial log from power-on for the first two minutes (or a photograph of the HDMI screen
+     with mac.console=hdmi added to cmdline.txt, which keeps the log on HDMI instead of the
+     splash until the Macintosh's picture takes the screen).
+  2. Whether the splash, the white Open Firmware screen and the grey desktop appeared, how long
+     each took, and whether the colours are right (red and blue swapped: mac.vcswap=1 or 0).
+  3. The "[PPC] memory:" and "[PPC] speed:" lines, and a heartbeat line from the desktop (its
+     "asleep" percentage and "machine time lost" say whether the Pi keeps up with the clock).
+  4. Whether the arrow follows the USB mouse and how it feels; with mac.of=auto-boot?=false,
+     whether typing works at the Open Firmware prompt, including Shift and the arrow keys.
+  5. The "[USB]" lines, above all if a keyboard or mouse is not found, and which models they are.
+  6. With a disk image: the "[PPC] hard disk" line, the heartbeat's disk figures, and what the
+     screen does (mac.hdlog=40 logs the first forty block accesses).
+
+Options (cmdline.txt)
+---------------------
+  mac.ram=N              the Macintosh's memory in MB: a sum of at most three of 8, 16, 32, 64, 128,
+                         256 (768 at most). Default: the most the Pi can spare
+  mac.hd=NAME            the hard disk's image in the card's root (default: the first one); off: none
+  mac.cd=NAME            the CD-ROM drive's disc image in the card's root (default: the first .iso,
+                         .toast or .cdr); off: no CD-ROM drive
+  mac.board=se           in a Macintosh SE: its keyboard, mouse and screen (see above)
+  mac.sescreen=pan|crop|scale|off   how the picture is brought to the SE's 512 x 342
+  mac.seadb=off          leave the SE's ADB bus alone
+  mac.nvram=off          keep the settings in memory only
+  mac.of=NAME=VALUE      set an Open Firmware variable (auto-boot?=false, boot-device=...)
+  mac.display=off        no display: Open Firmware on the serial port
+  mac.vram=N             video RAM in MB: 1, 2, 4 (default) or 8
+  mac.jit=on             run the PowerPC through the translator instead of the interpreter: several
+                         times faster; on a Pi 3B it has started Mac OS 9.2.1 from the hard disk to the
+                         desktop (still being tuned, so it is off unless you add this). It takes about
+                         88 MB of the Pi's memory; on a Pi 3B the Macintosh still gets 640 MB.
+                         If the Macintosh misbehaves with it and not without, that is worth reporting
+                         (with the serial log); mac.jit=check compares it with the interpreter as it
+                         runs (very slow) and stops at the first difference
+  mac.jitmb=N            the translator's code memory in MB, 1 to 96 (default 64); less leaves the
+                         Macintosh more memory on a Pi with 512 MB, at some speed
+  mac.ips=N              the machine's speed in instructions a microsecond instead of the measured one
+  mac.clock=SECONDS      the clock at start, in seconds since 1 January 1904 (the Pi has no clock: the
+                         Macintosh starts from the time it had when its settings were last saved)
+  mac.rightbutton=ctrl|none   what a mouse's right button adds to its click (default: Command)
+  mac.altcmd=1           a PC keyboard's Alt is Command and its Windows key Option
+  mac.console=hdmi       the kernel's log on HDMI until the Macintosh's picture
+  usb=off, bt=off, mac.card=off|ro   as in Aurora68
+Reaching the Pi over WiFi
+-------------------------
+The kernel can join your WiFi by itself and answer over HTTP with its log, its state, a picture of
+the Macintosh's screen, keys and clicks, also when the Macintosh has not started or has stopped.
+Tested in QEMU with a simulated radio only, never with the real chip. In cmdline.txt (one line)
+take out wifi=off and add, with your own values:
+
+    wifi.ssid=NETWORK wifi.psk=PASSWORD wifi.country=XX remote=on remote.token=TOKEN
+
+  wifi.country           your country's two letters (GB, DE, US, AU ...)
+  remote.token           a word of your own, 8 characters or more, letters and digits. It crosses
+                         your network unencrypted, like a printer's password; only addresses of the
+                         local network are answered
+  remote.name=NAME       the Pi's name on the network (default aurorappc-pi)
+  remote.ip=A.B.C.D/24,ROUTER   a fixed address instead of DHCP
+A network name or password with spaces goes in double quotes: wifi.ssid="My Network". The WiFi
+firmware must be in aurora68.cpio: get-firmware.sh --container (step 3) puts it there. On a Pi 3B
+a network cable works as well, with remote=on remote.token=TOKEN alone.
+The Pi's address: the splash's last line says "remote control at http://A.B.C.D/" once it has one;
+your router lists the Pi as aurorappc-pi; from a Mac, aurorappc-pi.local usually works.
+From another computer, with tools/aurora68.py of the AuroraPPC repository (Python 3, nothing else):
+
+    python3 aurora68.py --url http://aurorappc-pi.local --token TOKEN log
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN state
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN screenshot screen.png
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN type "3 4 + ."
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN key return
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN click 400 300
+    python3 aurora68.py --url http://A.B.C.D --token TOKEN restart        (the whole Pi)
+
+or without it: curl -H "X-Aurora-Token: TOKEN" http://A.B.C.D/log
+A browser at http://A.B.C.D/ shows the screen and takes clicks and keys. "log" is the kernel's
+log, the same text as the serial console's; please send it with any report. If nothing answers:
+the splash's alert line says when the WiFi could not join (check the name, the password, the
+country; 2.4 GHz on a 3B), and mac.console=hdmi shows the "[WIFI]" and "[REMOTE]" lines on HDMI.
+
+Bluetooth keyboards and mice (untested here): remove bt=off from cmdline.txt and the line
+dtoverlay=disable-bt from config.txt, and pair as in Aurora68 (bt.pair=1).

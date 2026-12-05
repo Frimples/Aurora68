@@ -39,7 +39,7 @@
 #include "wifi/fmac_ap.h"
 
 /* ---- time ---------------------------------------------------------------------------------- */
-static inline uint64_t ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 
 /* ---- what the Alice68 modules call --------------------------------------------------------- */
@@ -133,7 +133,7 @@ static void ring_put(uint32_t type, int32_t a, int32_t b, int32_t c, int32_t raw
         in_tr_left--;
         r->seq = head; r->used = 1; r->src = (uint8_t)in_src; r->sa0 = in_src_addr[in_src][0]; r->sa1 = in_src_addr[in_src][1];
         r->type = type; r->a = a; r->b = b; r->c = c; r->raw = raw;
-        __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(r->t));
+        { extern uint64_t psmac_counter(void); r->t = psmac_counter(); }
     }
     __asm__ volatile("dmb ish" ::: "memory");
     inr->head = head + 1;
@@ -163,7 +163,7 @@ static void in_put(uint32_t type, int32_t a, int32_t b, int32_t c)
     }
     ring_put(type, a, b, c, c);
 }
-static inline uint64_t in_now(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t in_now(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t in_hz(void)  { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 /* a bounded sprintf for the trace's lines (the kernel's own printf, into a buffer that cannot overflow) */
 struct in_fmtb { char *p; unsigned n, cap; };
@@ -2219,6 +2219,8 @@ int psmac_slot_line_now(void)
    waits and from the loop between enumerations. */
 void psmac_alice_core1(void)
 {
+    { extern int psmac_ppc_active(void); extern void psmac_ppc_core1(void);   /* AuroraPPC (mac.cpu=ppc): this core's work for the Power Macintosh, for ever (psmac_ppc.cpp) */
+      if (psmac_ppc_active()) psmac_ppc_core1(); }
     while (!__atomic_load_n(&alice_ready, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
     {   /* mac.mboxstress=S (testbed): for S seconds core 1 asks the firmware's mailbox through alice_net.c's
            call (the board revision) every millisecond, as the USB start's power request does once, while
@@ -2306,6 +2308,8 @@ void psmac_loop_watch(void)
 /* core 3: the Alice68 services plus the mailbox services, for ever */
 void __attribute__((noreturn)) psmac_alice_core(void)
 {
+    { extern int psmac_ppc_active(void); extern void psmac_ppc_core3(void);   /* AuroraPPC (mac.cpu=ppc): this core's work for the Power Macintosh, for ever (psmac_ppc.cpp) */
+      if (psmac_ppc_active()) psmac_ppc_core3(); }
     while (!__atomic_load_n(&alice_ready, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
     kprintf("[PSMAC] core 3: Alice68 services (network board, Bluetooth, USB input, status) and the mailbox\n");
     psmac_boot_mark("core 3: the service loop begins");

@@ -50,7 +50,7 @@ _Static_assert(sizeof(struct psmb_agent) == 0x520 && __builtin_offsetof(struct p
                __builtin_offsetof(struct psmb_agent, magic) == 0x380, "psmb_agent: the agent (mac/piagent/agent.c) checks the same");
 _Static_assert(sizeof(struct psmb_agent_entry) == 80 && sizeof(struct psmb_agent_proc) == 72, "psmb_agent records");
 
-static inline uint64_t now_ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now_ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t now_ms(void) { return (uint32_t)(now_ticks() / (tick_hz() / 1000u)); }
 static uint64_t us_since(uint64_t t) { return t ? (now_ticks() - t) * 1000000u / tick_hz() : 0; }

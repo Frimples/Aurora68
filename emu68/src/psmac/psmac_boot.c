@@ -36,6 +36,38 @@
 static inline uint64_t gt_now(void) { uint64_t v; __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(v)); return v; }
 static inline uint64_t gt_frq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v & 0xffffffffu; }
 
+/* The kernel's clock for waits, timeouts and pacing, in the generic counter's ticks (CNTFRQ): the generic
+   counter itself, or, from psmac_counter_use_timer() on, the SoC's free-running 1 MHz system timer scaled to
+   the same rate. On a Pi 3B running the Power Macintosh the generic counter was seen to start again from zero
+   every few seconds (5 December 2026, docs/ppc/05-kernel.md section 15), stalling every wait that took it as
+   monotonic: the heartbeat, the PowerPC's pacing, USB input. The system timer never did. */
+static volatile int counter_from_timer;
+
+void psmac_counter_use_timer(void)
+{
+    counter_from_timer = 1;
+}
+
+uint64_t psmac_counter(void)
+{
+    if (!counter_from_timer) {
+        uint64_t v;
+        __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v));
+        return v;
+    }
+    uint32_t high = rd32le(SYSTIMER_CHI);
+    uint32_t low = rd32le(SYSTIMER_CLO);
+    uint32_t again = rd32le(SYSTIMER_CHI);
+    while (again != high) {                 /* the low word wrapped between the reads */
+        high = again;
+        low = rd32le(SYSTIMER_CLO);
+        again = rd32le(SYSTIMER_CHI);
+    }
+    const uint64_t us = ((uint64_t)high << 32) | low;
+    const uint64_t hz = gt_frq();
+    return (us / 1000000u) * hz + (us % 1000000u) * hz / 1000000u;
+}
+
 static uint64_t gt_entry;                  /* the generic timer at kernel entry */
 static int64_t st_entry_us = -1;           /* the system timer at kernel entry (-1: not tied yet) */
 static int console_up;

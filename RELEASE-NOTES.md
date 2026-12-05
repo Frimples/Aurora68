@@ -2,6 +2,36 @@
 
 ## 0.21 — in progress (not released)
 
+- **A Power Macintosh: Mac OS 9 on the SE (experimental, `mac.cpu=ppc`).** The kernel can now present a Power
+  Macintosh G3 desktop (Beige G3, PowerPC 750) instead of the 68040 with the IIci ROM, and start Apple's own Beige
+  G3 ROM, Open Firmware and Mac OS 9 (README, "Power Macintosh (experimental)"; `docs/ppc/`). Without
+  `mac.cpu=ppc` nothing changes. What it is:
+  - *A PowerPC 750 of our own* (`emu68/src/ppcsys/`): the whole 32-bit instruction set with floating point, the MMU
+    (BATs, segments, hashed page table), exceptions, decrementer and time base; 5620 of 5620 integer and 2032 of
+    2054 floating-point instruction tests. A translator turns PowerPC blocks into AArch64 code, with a lockstep
+    check against the interpreter (`mac.jit=on`, `mac.jitmb=` for its code memory; docs/ppc/08).
+  - *The Beige G3's chips:* Grackle, Heathrow and its interrupts, the VIA and Cuda with ADB, NVRAM and the clock,
+    the IDE disk and an ATAPI CD-ROM drive (disk and CD images on the SD card), MESH SCSI, the serial ports, the
+    on-board ATI video.
+  - *A display card of our own* (docs/ppc/09): a PCI card with its own Mac OS native driver and Open Firmware ROM,
+    built in this repository (`mac/display_card/`, `tools/mac/elf2pef.py`, `tools/mac/mkcardrom.py`). In an SE
+    there are two: the SE's screen as a true 512 x 342 one-bit monitor, which Mac OS draws in black and white as
+    the original Macintosh did, and the HDMI monitor at its own size, read from its EDID or `aurora68-display.txt`
+    (2560 x 1440 tested), as a second monitor of the same desktop. `mac.display2=off` leaves HDMI out,
+    `mac.display=ati` brings back the ATI. Its 60 Hz interrupt moves the pointer.
+  - *In the SE* (`mac.board=se mac.cpu=ppc`): the SE's screen, its ADB keyboard and mouse (polled every 11 ms
+    while the mouse moves), USB keyboards and mice, and the SE's SCSI bus through its 5380 (a BlueSCSI is found
+    and can be started from; `mac.sescsi=off|real`).
+  - *On a Pi alone* (`mac.board=solo mac.cpu=ppc`): HDMI at the monitor's size with the Mac's screen in its
+    proportions, USB input, the SD card's images, WiFi or Ethernet for the remote control.
+  - *Checked on hardware:* the owner's SE with a Raspberry Pi 3B, Mac OS 9.2 to the Finder from the SD card, both
+    screens and the pointer (5 December 2026). Not yet: the SE's floppy and sound under Mac OS 9; a real G3's speed.
+  You supply the Beige G3 ROM (79D68D63 or 78F57389, 4 MB) and Mac OS 9; `release/ppc/READ-ME-FIRST.txt` says how
+  to make the card. Kernel, Mac driver and tools.
+- **The kernel's clock follows the SoC's system timer** once the PowerPC machine starts (`psmac_counter()`,
+  docs/ppc/05 section 15): resets of the ARM counter seen on some Pis no longer stop it. The 68k machine reads the
+  ARM counter as before, through the same function; it has not been retried on hardware since. Kernel.
+
 - **A modern pointer for USB and Bluetooth mice** (docs/09 "The pointer"). Slow movements are finer and fast ones go
   further, along a smooth curve; fractions of a pixel are kept; a click holds the pointer still within a few pixels, so
   clicks and double-clicks stay where they were aimed and drags still land exactly. `mac.pointer=classic` for the old

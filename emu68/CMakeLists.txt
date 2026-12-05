@@ -299,6 +299,8 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
         if(${TARGET} STREQUAL "raspi64")
             add_compile_definitions(PISTORM_ANY_MODEL)
             if(${VARIANT} STREQUAL "psmac")
+                # AuroraPPC: the full-system PowerPC core and its machine (docs/ppc/01-architecture.md)
+                file(GLOB PPCSYS_FILES CONFIGURE_DEPENDS src/ppcsys/*.cpp)
                 # Aurora68: Macintosh host layer; PISTORM selects the 2-core IPL path and the pointer-based bus API
                 add_compile_definitions(PISTORM PSMAC)
                 include_directories(src/psmac)
@@ -350,6 +352,14 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
                     src/psmac/psmac_diag.c
                     src/psmac/psmac_apnet.c
                     src/alice/alice_psmac.c
+                    src/psmac/psmac_ppc.cpp
+                    src/psmac/psmac_ppc_input.cpp
+                    src/psmac/psmac_ppc_storage.cpp
+                    src/psmac/psmac_ppc_display.cpp
+                    src/psmac/psmac_ppc_se.cpp
+                    src/psmac/psmac_ppc_scsi.cpp
+                    src/psmac/psmac_ppc_se_screen.cpp
+                    ${PPCSYS_FILES}
                     src/alice/alice_net.c
                     src/alice/alice_status.c
                     src/alice/alice_psmac_status.c

@@ -78,8 +78,21 @@ extern int psmac_board_se, psmac_board_solo;
 extern volatile uint8_t *alice_net_board(void);
 extern struct M68KState *__m68k_state;
 void sprintf(char *buf, const char *format, ...);                           /* support.c */
+/* AuroraPPC (mac.cpu=ppc, psmac_ppc*.cpp; docs/ppc/05-kernel.md section 13): the Macintosh is a Power Macintosh that the
+   kernel interprets, with no card in it. The log, the transport and the PNG encoder serve it as they are; the picture,
+   the state and the events' destination come from the functions below; what reads the 68k Macintosh's memory (the
+   windows, the open files, the application in front) and the Aurora68 Agent's services are refused in words. */
+int psmac_ppc_active(void);
+int psmac_ppc_shot(uint32_t *w, uint32_t *h, uint32_t *depth, int want_hdmi, int keep);   /* 1 the Macintosh's picture, 2 the VideoCore's buffer, 0 none */
+void psmac_ppc_shot_row(uint32_t y, uint8_t *rgb, uint32_t maxw);
+uint32_t psmac_ppc_state_json(char *out, uint32_t cap);
+int psmac_ppc_input_ready(void);
+uint32_t psmac_ppc_input_backlog(void);                                     /* events not yet taken, a pointer still on its way */
+int psmac_card_idle(void);                                                  /* psmac_card.c */
+void psmac_card_flush_soon(const char *why);
+static int ppc;                                                             /* psmac_ppc_active(), asked once (psmac_remote_init) */
 
-static inline uint64_t now_ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now_ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 static uint32_t now_ms(void) { return (uint32_t)(now_ticks() / (tick_hz() / 1000u)); }
 static unsigned slen(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
@@ -129,9 +142,11 @@ static void input_poll(void)
     /* the Mac is busy: in a moment; but not for ever, since nothing may be taking events at all
        (the system error dialog, the debugger: they read the keyboard their own way) */
     static uint32_t busy_since;
-    if (psmac_input_backlog() || mac_events_queued() >= 8) {
+    /* the Power Macintosh's pointer walks to a point through its ADB mouse (psmac_ppc_input.cpp): across a whole screen
+       that takes a few seconds, and the click must not come before it is there */
+    if (ppc ? psmac_ppc_input_backlog() != 0 : (psmac_input_backlog() || mac_events_queued() >= 8)) {
         if (!busy_since) busy_since = t;
-        if (t - busy_since < 2000) { iq_due = t + 10; return; }
+        if (t - busy_since < (ppc ? 8000u : 2000u)) { iq_due = t + 10; return; }
     }
     busy_since = 0;
     uint32_t k = iq_tail % IQ;
@@ -422,7 +437,7 @@ static int png_begin(int conn, int scale, int display, int hdmi)
 {
     uint32_t w, h, d;
     if (P.active) return -1;
-    if (!psmac_display_shot(&w, &h, &d, display, hdmi)) return 0;
+    if (!(ppc ? psmac_ppc_shot(&w, &h, &d, hdmi, 1) : psmac_display_shot(&w, &h, &d, display, hdmi))) return 0;
     if (scale < 1) scale = 1;
     if (scale > 8) scale = 8;
     if (w > PNG_MAXW) w = PNG_MAXW;
@@ -483,6 +498,7 @@ static void comp_row(uint8_t *dst)
             o[0] = row[3 * x]; o[1] = row[3 * x + 1]; o[2] = row[3 * x + 2];
         }
 }
+static void shot_row(uint32_t y, uint8_t *rgb) { if (ppc) psmac_ppc_shot_row(y, rgb, PNG_MAXW); else psmac_display_shot_row(y, rgb, PNG_MAXW); }
 /* the next output row into P.rows[y % 3], box-averaged over scale x scale source pixels */
 static void png_source_row(uint8_t *dst)
 {
@@ -490,12 +506,12 @@ static void png_source_row(uint8_t *dst)
     if (P.comp && P.y % P.zoom) { __builtin_memcpy(dst, P.rows[(P.y + 2) % 3], 1 + n); return; }   /* a doubled row: the one above again */
     dst[0] = 0;                                                    /* filter: none (the LZ77 search does the work) */
     if (P.comp) { comp_row(dst + 1); return; }
-    if (sc == 1) { psmac_display_shot_row(P.src_y++, dst + 1, PNG_MAXW); return; }
+    if (sc == 1) { shot_row(P.src_y++, dst + 1); return; }
     for (uint32_t i = 0; i < n; i++) P.acc[i] = 0;
     for (uint32_t r = 0; r < sc; r++) {
         uint32_t sy = P.src_y < P.sh ? P.src_y : P.sh - 1;
         P.src_y++;
-        psmac_display_shot_row(sy, P.srow, PNG_MAXW);
+        shot_row(sy, P.srow);
         for (uint32_t x = 0; x < P.w; x++)
             for (uint32_t k = 0; k < sc; k++) {
                 const uint8_t *p = P.srow + 3 * (x * sc + k);
@@ -861,9 +877,14 @@ static void state_json(struct hconn *h)
     h->kind = R_BUF; h->out_len = h->out_pos = 0;
     head(h, 200, "OK", "application/json", -1);
     uint32_t w = 0, hh = 0, d = 0;
-    int src = psmac_display_probe(&w, &hh, &d, 0);
-    OUTF(h, "{\n  \"board\": \"%s\",\n  \"uptime_s\": %u,\n", psmac_board_solo ? "solo" : psmac_board_se ? "se" : "iici", t / 1000);
+    int src = ppc ? psmac_ppc_shot(&w, &hh, &d, 0, 0) : psmac_display_probe(&w, &hh, &d, 0);
+    OUTF(h, "{\n  \"board\": \"%s\",\n%s  \"uptime_s\": %u,\n", psmac_board_solo ? "solo" : psmac_board_se ? "se" : "iici", ppc ? "  \"cpu\": \"ppc\",\n" : "", t / 1000);
     OUTF(h, "  \"screen\": {\"width\": %u, \"height\": %u, \"depth\": %u, \"source\": \"%s\"},\n", w, hh, d, src == 1 ? "mac" : src == 2 ? "console" : "none");
+    if (ppc) {                                                   /* the Power Macintosh says for itself (psmac_ppc.cpp) */
+        static char m[1024];
+        psmac_ppc_state_json(m, sizeof m);
+        out_str(h, "  \"mac\": "); out_str(h, m); out_str(h, ",\n");
+    } else {
     int ok; uint32_t ticks = psmac_mac_rd32(0x16a, &ok);
     int16_t dserr = (int16_t)(psmac_mac_rd32(0xaf0, &ok) >> 16);
     uint32_t exc_n, vec, pc, sys_n; int16_t sid; const char *ew, *sw;
@@ -880,13 +901,14 @@ static void state_json(struct hconn *h)
     else out_str(h, "    \"system_error\": null,\n");
     if (exc_n != reset_exc_n) OUTF(h, "    \"exception\": {\"what\": \"%s\", \"vector\": \"0x%03x\", \"pc\": \"0x%08x\", \"count\": %u}},\n", ew, vec, pc, exc_n - reset_exc_n);
     else out_str(h, "    \"exception\": null},\n");
+    }
     /* the network */
     struct ipk_info in; psmac_ip_info(&in);
     ip_str(a, in.ip); hw_str(b, in.hw);
     OUTF(h, "  \"remote\": {\"link\": \"%s\", \"phase\": \"%s\", \"ip\": \"%s\", \"mac\": \"%s\", \"name\": \"%s.local\", \"shares_mac\": %s, \"shares_ip\": %s, \"requests\": %u, \"refused\": %u, \"input_events\": %u, \"png_band_us_max\": %u},\n",
          in.unit == 1 ? "wired" : in.unit == 0 ? "wifi" : "none", in.phase, a, b, psmac_ip_name(), in.shared ? "true" : "false", in.shared == 2 ? "true" : "false",
          requests, refused, input_events, P.busy_us_max);
-    screens_json(h);
+    if (!ppc) screens_json(h);
     power_json(h);
     pi_json(h);
     out_str(h, "  \"network\": [");
@@ -897,6 +919,10 @@ static void state_json(struct hconn *h)
         OUTF(h, "%s\n    {\"unit\": %d, \"kind\": \"%s\", \"link\": %s, \"state\": %u, \"mac\": \"%s\", \"mac_ip\": \"%s\", \"mac_rx_on\": %s, \"rx\": %u, \"rx_dropped\": %u, \"tx\": %u}",
              u ? "," : "", u, x->kind == AN_KIND_WIFI ? "wifi" : x->kind == AN_KIND_ETHER ? "wired" : "none", x->link ? "true" : "false", x->state, b, c,
              x->rx_on ? "true" : "false", x->rx_pkts, x->rx_drop, x->tx_pkts);
+    }
+    if (ppc) {                                                   /* no PiDisk, no File Manager to read, no agent */
+        OUTF(h, "\n  ],\n  \"disks\": [],\n  \"open_files\": [],\n  \"agent\": null,\n  \"log_head\": %u\n}\n", log_head());
+        return;
     }
     out_str(h, "\n  ],\n  \"disks\": [");
     int n = psmac_image_count();
@@ -1319,6 +1345,7 @@ static uint32_t pi_reset_at;
 static void pi_reset_poll(void)
 {
     if (!pi_reset_at || (int32_t)(now_ms() - pi_reset_at) < 0) return;
+    if (ppc && !psmac_card_idle() && (int32_t)(now_ms() - pi_reset_at) < 10000) return;   /* the Power Macintosh's disk and settings reach the card first */
     wr32le(PM_WDOG, 0x5a000000u | 10u);                         /* ten of the watchdog's 16 us ticks */
     wr32le(PM_RSTC, 0x5a000020u);                               /* a full reset when it runs out */
     pi_reset_at = 0;
@@ -1330,6 +1357,17 @@ uint32_t psmac_restart_pc(void)                               /* ExecutionLoop.c
 }
 static void control(struct hconn *h, const char *how)
 {
+    if (ppc) {
+        /* The Power Macintosh: a restart is the whole Pi's, whatever was asked for (there is no 68k to send to its ROM's
+           reset entry, no programmer's switch, and Setup and Recovery does not know this machine) */
+        if (how && how[0] && !starts(how, "mac") && !starts(how, "pi")) { respond_json_error(h, 400, "Bad Request", "with mac.cpu=ppc a restart is the whole Pi's: how is pi (or mac, or nothing)"); return; }
+        kprintf("[REMOTE] restart asked for: the whole Pi restarts (watchdog) once this answer is out and the card is quiet\n");
+        iq_tail = iq_head; buttons = 0; mods_now = 0;
+        psmac_card_flush_soon("the remote control restarts the Pi");
+        respond(h, 200, "OK", "application/json", "{\"restart\": \"pi\"}\n");
+        pi_reset_at = now_ms() + 1500;
+        return;
+    }
     if (!__m68k_state) { respond_json_error(h, 503, "Service Unavailable", "the 68k has not started"); return; }
     if (!how || !how[0] || starts(how, "mac")) {
         kprintf("[REMOTE] restart of the Mac asked for: the 68k goes to the ROM's reset entry %08x\n", psmac_restart_pc());
@@ -1438,6 +1476,14 @@ static void handle(int c)
         return;
     }
     if (get && !__builtin_strcmp(path, "/state")) { state_json(h); return; }
+    if (ppc && get && (!__builtin_strcmp(path, "/windows") || !__builtin_strcmp(path, "/screenshot"))) {
+        respond_json_error(h, 501, "Not Implemented", "with mac.cpu=ppc the kernel does not read the Macintosh's windows: GET /screen.png is the whole screen");
+        return;
+    }
+    if (ppc && (starts(path, "/files/") || !__builtin_strcmp(path, "/apps") || starts(path, "/apps/"))) {
+        respond_json_error(h, 501, "Not Implemented", "files and programs go through the Aurora68 Agent, a 68k extension: not with mac.cpu=ppc");
+        return;
+    }
     if (get && !__builtin_strcmp(path, "/windows")) {
         if (wtext_conn >= 0) { respond_json_error(h, 503, "Service Unavailable", "another window list is being sent: try again"); return; }
         windows_json();
@@ -1467,7 +1513,8 @@ static void handle(int c)
         return;
     }
     if (post && !__builtin_strcmp(path, "/input")) {
-        if (!psmac_input_attached()) { respond_json_error(h, 503, "Service Unavailable", ".PiInput is not open on the Mac (yet)"); return; }
+        if (ppc && !psmac_ppc_input_ready()) { respond_json_error(h, 503, "Service Unavailable", "the Power Macintosh is not running (GET /state says why)"); return; }
+        if (!ppc && !psmac_input_attached()) { respond_json_error(h, 503, "Service Unavailable", ".PiInput is not open on the Mac (yet)"); return; }
         static struct jfield f[JF];
         const char *p = body, *e = body + clen;
         p = jskip(p, e);
@@ -1553,7 +1600,7 @@ static uint32_t produce(int c, uint8_t *buf, uint32_t room, int *finished)
     if (h->kind == R_FILES) return psmac_files_produce(c, buf, room, finished);
     if (h->kind == R_FRONT) return 0;                              /* the window is being brought to the front */
     if (h->kind == R_INPUT_WAIT) {
-        if ((int32_t)(iq_tail - h->wait_head) < 0 && (int32_t)(now_ms() - h->wait_until) < 0) return 0;   /* still being played */
+        if (((int32_t)(iq_tail - h->wait_head) < 0 || (ppc && psmac_ppc_input_backlog())) && (int32_t)(now_ms() - h->wait_until) < 0) return 0;   /* still being played (the Power Macintosh's pointer: still walking) */
         char b[96]; uint32_t left = (int32_t)(iq_tail - h->wait_head) < 0 ? h->wait_head - iq_tail : 0;
         if (left) sprintf(b, "{\"events\": %s, \"done\": false, \"still_queued\": %u}\n", h->out, left);
         else sprintf(b, "{\"events\": %s, \"done\": true}\n", h->out);
@@ -1699,6 +1746,7 @@ static void semihost_poll(void)
 void psmac_remote_init(uint8_t *window)
 {
     win = window;
+    ppc = psmac_ppc_active();
     crc_init();
     psmac_files_init(window);                                       /* the Aurora68 Agent's block, remote on or off (psmac_files.c) */
     rec_pos = log_head() > PSMB_LOG_SIZE ? log_head() - PSMB_LOG_SIZE : 0;
@@ -1724,7 +1772,10 @@ void psmac_remote_init(uint8_t *window)
     o = psmac_option("remote.any");
     any_source = o && o[0] == '1';
     enabled = 1;
-    psmac_ip_init();
+    /* The Power Macintosh has no network card of Aurora68's: nothing shares the WiFi's one address with the kernel, so
+       the kernel takes it by DHCP for itself, as in a recovery start (and a link-local one where no DHCP answers) */
+    if (ppc) psmac_ip_init_recovery("aurorappc-pi");
+    else psmac_ip_init();
     kprintf("[REMOTE] on: HTTP on ports 80 and 8068 with the token from cmdline.txt, %s (docs/13)\n",
             any_source ? "from any address (remote.any=1)" : "from the local network only");
 }
@@ -1746,7 +1797,7 @@ void psmac_remote_poll(void)
     records_scan();
     input_poll();
     pi_reset_poll();
-    mac_sample();
+    if (!ppc) mac_sample();
     psmac_files_poll();
     front_poll();
     if (enabled) psmac_ip_poll();

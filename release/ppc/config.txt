@@ -1,0 +1,40 @@
+# AuroraPPC - config.txt for the Raspberry Pi firmware.
+# Lines beginning with # are comments. The firmware reads this file at power-on.
+# This is Aurora68's config.txt with three differences, each marked "AuroraPPC:" below.
+
+[all]
+kernel=kernel8.img            # AuroraPPC (the Emu68 fork, build variant psmac)
+arm_64bit=1
+# at a fixed address, not followkernel, as in Aurora68 (its docs/08 item 35)
+initramfs aurora68.cpio 0x10000000   # the container: your Power Macintosh G3 ROM and the Pi's firmware files
+                                       # (sh get-firmware.sh --container PowerMacG3_79D68D63.rom makes it)
+boot_delay=0                  # start the kernel at once
+avoid_warnings=1
+enable_uart=1                 # the kernel's log on the serial pins (115200 8N1); leave on
+# AuroraPPC: the PL011 serial port on the header's GPIO 14/15 for the kernel's log and for typing at Open
+# Firmware over a serial cable. It takes the PL011 away from Bluetooth, which cmdline.txt keeps off (bt=off)
+# for the first starts. For Bluetooth keyboards and mice remove this line and bt=off from cmdline.txt: the
+# log then moves to the mini UART on the same pins when Bluetooth starts, as in Aurora68.
+dtoverlay=disable-bt
+
+# The Pi's HDMI output is the Power Macintosh's screen. The firmware sets the HDMI mode at power-on; the
+# kernel makes its frame buffer the size the Macintosh chooses (1024 x 768 in Open Firmware, 832 x 624 in
+# Mac OS at first) and the firmware scales it to this mode.
+hdmi_force_hotplug=1
+hdmi_group=2                  # DMT (monitor) modes
+hdmi_mode=16                  # AuroraPPC: 1024 x 768, 60 Hz (Aurora68: 4 = 640 x 480). 9 = 800 x 600, 82 = 1080p
+disable_overscan=1
+hdmi_drive=2                  # HDMI, not DVI
+
+[pi3]
+gpu_mem=64
+# [pi3] is the 3B, 3B+ and 3A+ (the 3A+ boots with the 3B+'s bcm2710-rpi-3-b-plus.dtb). With 64 MB for the
+# VideoCore the Macintosh gets 768 MB on a 3B or 3B+ (the most a Power Macintosh G3 desktop takes) and
+# 264 MB on a 3A+; the kernel's log says how it arrived there ("[PPC] memory: ...").
+# USB keyboards and mice on the Pi's ports are driven by the kernel (usb=off in cmdline.txt stops it).
+
+[pi02]
+gpu_mem=64
+
+[all]
+# AuroraPPC: no "include aurora68-display.txt" (Aurora68's PiDisplay writes that file; there is no PiDisplay here)

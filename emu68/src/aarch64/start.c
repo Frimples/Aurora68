@@ -646,6 +646,15 @@ void make_emu68_node()
         dt_add_property(e, "m68k-jit-size", &size, 4);
     }
 
+#ifdef PSMAC
+    {   // AuroraPPC (mac.cpu=ppc): the 68k JIT never runs, so its 64 MiB pool is the Power Macintosh's (docs/ppc/05-kernel.md)
+        extern int psmac_ppc_active(void);
+        if (psmac_ppc_active()) {
+            *(uint32_t *)dt_find_property(e, "m68k-jit-size")->op_value = 2;
+        }
+    }
+#endif
+
     if (!dt_find_property(e, "ppc-jit-size"))
     {
         uint32_t size = KERNEL_JIT_PAGES * 2;
@@ -1469,6 +1478,11 @@ void boot(void *dtree)
 #ifdef PSMAC
     /* Aurora68: Macintosh memory map, ROM from initramfs */
     (void)rom_copy;
+    {
+        // AuroraPPC: with mac.cpu=ppc the PowerPC core takes the machine and this does not return
+        extern int psmac_ppc_boot(void *image, uint32_t size);
+        psmac_ppc_boot(initramfs_loc, (uint32_t)initramfs_size);
+    }
     psmac_setup_memory(initramfs_loc, (uint32_t)initramfs_size);
 #else
     if (rom_copy != 0)

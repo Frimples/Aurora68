@@ -31,7 +31,7 @@ extern volatile uint8_t *alice_net_board(void);
 extern const char *alice_bootargs(void);
 extern int alice_mbox2(uint32_t tag, uint32_t a, uint32_t b, uint32_t out[2]);
 
-static inline uint64_t ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 
 static volatile struct alice68_status *st;      /* the page, kernel side; 0 until the ROM board is mapped */

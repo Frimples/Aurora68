@@ -17,6 +17,8 @@ card that exists only in software.
   3B/3B+ (overhangs), and a microSD card with a FAT32 first partition.
 - **You supply:** your own Macintosh IIci ROM (368CADFE, 512 KB) and Mac system software. Nothing of Apple's is
   included.
+- **New, experimental: a Power Macintosh.** With `mac.cpu=ppc` the same kernel presents a Power Macintosh G3
+  (Beige G3, PowerPC 750) instead, and Mac OS 9 runs on the SE: see "Power Macintosh (experimental)" below.
 
 ## Quick start
 
@@ -41,6 +43,28 @@ card's root. The Aurora68 programs come on `Aurora68-Apps.img`, which the Mac mo
 your startup disk; the drivers need no installing.
 `READ-ME-FIRST.txt` in the zip says what the first start should look like.
 
+## Power Macintosh (experimental)
+
+With `mac.cpu=ppc` in `cmdline.txt` the kernel is no longer a 68040 running the IIci ROM. It is a Power Macintosh
+G3 desktop ("Beige G3", Gossamer) with a PowerPC 750, a PowerPC-to-ARM translator, and the machine's chips
+(Grackle, Heathrow, Cuda and ADB, the IDE disk, the ATAPI CD-ROM, MESH SCSI). It starts Apple's own Beige G3 ROM,
+Open Firmware and Mac OS 9 (9.2.1 and 9.2.2 tested). Without `mac.cpu=ppc` the kernel is Aurora68's, unchanged.
+
+- **In an SE** (`mac.board=se mac.cpu=ppc`, checked on the owner's SE with a Raspberry Pi 3B, December 2026): Mac
+  OS 9.2 to the Finder from a disk image on the SD card; the SE's own screen as a true 512 x 342 one-bit monitor,
+  and an HDMI monitor at its native size (2560 x 1440 tested) as a second monitor of the same desktop; the SE's
+  ADB keyboard and mouse and USB keyboards and mice; the SE's SCSI bus (a BlueSCSI's disks), with the 4 MB of the
+  SE's own memory left alone.
+- **On a Pi alone** (`mac.board=solo mac.cpu=ppc`): HDMI, USB keyboard and mouse, the SD card's disk images and a
+  CD image, WiFi and Ethernet for the remote control.
+- **You supply** your own Beige G3 ROM (`PowerMacG3_79D68D63.rom` or 78F57389, 4 MB) and a Mac OS 9 disk image
+  or install CD image. Nothing of Apple's is included.
+- **Not yet:** the SE's floppy and sound under Mac OS 9; it is slower than a real G3, and work on the translator's
+  speed goes on (`docs/ppc/08-speed.md`).
+
+`release/ppc/READ-ME-FIRST.txt` says how to make a card; `docs/ppc/` is the record (01 the architecture, 05 the
+kernel on a Pi, 06 the SE, 07 Mac OS 9, 08 the translator's speed, 09 the display card).
+
 ## More
 
 - `docs/guide.md`: the full guide. Every `cmdline.txt` option, `config.txt` and HDMI sizes, disks and SCSI images,
@@ -52,6 +76,6 @@ your startup disk; the drivers need no installing.
 ## Licences
 
 The Emu68 fork is MPL-2.0, the Alice68 modules in `emu68/src/alice/` are GPL-2.0-only, and the Macintosh side,
-tools and documents are MPL-2.0. Third-party code compiled into the kernel (minimp3, dr_flac, stb_vorbis) and the
+tools and documents are MPL-2.0. The PowerPC core and its translator (`emu68/src/ppcsys/`) are MPL-2.0. Third-party code compiled into the kernel (minimp3, dr_flac, stb_vorbis) and the
 radio stations Aurora68 Play lists are credited in `docs/guide.md`, "Licences". Apple ROMs, system software and
 Broadcom's firmware are not distributed.

@@ -69,7 +69,7 @@ int psmac_ip_active;
 static inline uint64_t now_ticks(void) { return ip_test_ticks; }
 static inline uint64_t tick_hz(void) { return 1000000u; }
 #else
-static inline uint64_t now_ticks(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
+static inline uint64_t now_ticks(void) { extern uint64_t psmac_counter(void); return psmac_counter(); }
 static inline uint64_t tick_hz(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
 #endif
 static uint32_t now_ms(void) { return (uint32_t)(now_ticks() / (tick_hz() / 1000u)); }
@@ -1110,6 +1110,13 @@ int psmac_ip_busy(void)
     return 0;
 }
 
+/* the address the remote control answers on, 0 while there is none (psmac_ppc.cpp shows it on the splash) */
+int psmac_ip_address(uint8_t out[4])
+{
+    if (!psmac_ip_active || I.unit < 0 || eq(I.ip, zero4, 4)) return 0;
+    cpy(out, I.ip, 4);
+    return 1;
+}
 void psmac_ip_info(struct ipk_info *o)
 {
     o->unit = I.unit; o->shared = I.shared;

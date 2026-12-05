@@ -906,6 +906,16 @@ void psmac_service_core(void)
     kprintf("[PSMAC] service core running (%s transport owner, IPL poll %s)\n", transport_none ? "no" : use_gpio ? "GPIO" : "bridge", transport_none ? "solo" : use_gpio ? "20 kHz" : "1 kHz");
     psmac_se_start();
     con_start_async();                        /* the serial log from a ring from now on (con_putc) */
+    {   /* AuroraPPC (mac.cpu=ppc, psmac_ppc.cpp, docs/ppc/05-kernel.md): no 68k and no bus to serve; this core sends the
+           serial log and prints the Power Macintosh's heartbeat */
+        extern int psmac_ppc_active(void); extern void psmac_ppc_core2(void);
+        if (psmac_ppc_active()) {
+            for (;;) {
+                con_drain();
+                psmac_ppc_core2();
+            }
+        }
+    }
     /* a status register read on the GPIO costs a microsecond, a bridge poll a round trip: poll accordingly */
     uint64_t period = cnt_frq() / (use_gpio ? 20000 : 1000), next_poll = cnt_now() + period;
     uint64_t hb_period = cnt_frq() * 5, next_hb = cnt_now() + hb_period; uint32_t hb_last = 0;
@@ -2352,7 +2362,13 @@ void ps_write_64_int(unsigned int a, uint64_t d) { w64(a, d); }
 uint8_t pistorm_get_model(void) { return PISTORM_MODEL_32; }
 void ps_setup_protocol(void) { kprintf("[PSMAC] motherboard transport: %s\n", transport_none ? "none: the kernel is the logic board (mac.board=solo)" : use_gpio ? "classic PiStorm CPLD over GPIO (mac.bridge=gpio)" : use_semihost ? "semihosting FIFOs -> MAME bridge" : "mini UART (QEMU -serial 1) -> MAME bridge"); }
 void ps_reset_state_machine(void) {}
-void ps_pulse_reset(void) { struct psmac_reply r; xfer(PSMAC_OP_RESET_ACK, 0, 0, 0, 0, &r); }
+void ps_pulse_reset(void)
+{
+    struct psmac_reply r;
+    /* from the service core itself (AuroraPPC's board start, psmac_ppc_se.cpp) the cycle goes out directly, as psmac_wire_read's do */
+    if (service_running && on_service_core()) bridge_xfer(PSMAC_OP_RESET_ACK, 0, 0, 0, 0, &r);
+    else xfer(PSMAC_OP_RESET_ACK, 0, 0, 0, 0, &r);
+}
 /* The 68k's RESET instruction (the ROM's first act on every boot, cold or after Restart): the
    motherboard's reset line, and the virtual card's (alice_psmac.c: its interrupt sources drop) */
 void ps_send_reset(void)
