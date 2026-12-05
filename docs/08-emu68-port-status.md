@@ -8502,7 +8502,7 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    code is the same in 0.20; the tester's card met it in 0.21. Now that card is one bit only on the SE board, in the
    declaration ROM's mode list and the display block alike (the `one_bit_only` both already had, for the two-screen
    file's SE screen): Mac OS sees a black-and-white screen, as on a real SE, and a deeper mode kept in parameter RAM
-   is no longer in the list, and the ROM should fall back to the first (to be confirmed on the tester's SE, whose
-   parameter RAM has one). The two-screen setup (`mac.hdmi=screen` with
+   is no longer in the list, and the ROM falls back to the first. Confirmed by the tester (5 December 2026): with
+   the test kernel the SE's screen works with HDMI as the log, no external screen needed. The two-screen setup (`mac.hdmi=screen` with
    `aurora68-se.declrom`) is unchanged: its slot 9 screen was already one bit, and HDMI keeps every depth. MAME's SE
    (`mac.board=se mac.console=hdmi`, the 512 x 342 declaration ROM): `slot $9's screen kept at 512x342, 1 depth`.
