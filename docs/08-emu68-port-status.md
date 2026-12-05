@@ -8490,3 +8490,19 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    now empties both files first). Not yet tried with a keyboard: the media keys and the volume keys (QEMU has no
    Bluetooth), and nothing yet on the SE.
 
+
+179. **The SE's screen froze with HDMI as the log: the SE's card offered colour (5 December 2026).** A tester's SE on
+   0.21, with the release's `cmdline.txt` (`mac.console=hdmi`): the desktop stopped on the SE's screen while the
+   kernel's log went on on HDMI; with HDMI on as a screen of its own and the main one, it worked. With HDMI as the log
+   (or `mac.hdmi=mirror`), the SE board's Mac has one screen, the one-screen card in slot 9 at 512 x 342
+   (`declrom_choose`), and `declrom_resize` and `screen_init` gave that card all six depths, 1 to 32 bits. The SE shows
+   only one bit: `psmac_se_mark` copies a 1-bit frame to the SE's memory and returns without a word at any other depth.
+   So once Mac OS took a deeper mode for the card (a depth kept in parameter RAM from another setup, the Monitors
+   control panel, a program that asks for colours), the SE's screen kept its last picture while the Mac went on. The
+   code is the same in 0.20; the tester's card met it in 0.21. Now that card is one bit only on the SE board, in the
+   declaration ROM's mode list and the display block alike (the `one_bit_only` both already had, for the two-screen
+   file's SE screen): Mac OS sees a black-and-white screen, as on a real SE, and a deeper mode kept in parameter RAM
+   is no longer in the list, and the ROM should fall back to the first (to be confirmed on the tester's SE, whose
+   parameter RAM has one). The two-screen setup (`mac.hdmi=screen` with
+   `aurora68-se.declrom`) is unchanged: its slot 9 screen was already one bit, and HDMI keeps every depth. MAME's SE
+   (`mac.board=se mac.console=hdmi`, the 512 x 342 declaration ROM): `slot $9's screen kept at 512x342, 1 depth`.

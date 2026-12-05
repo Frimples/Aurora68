@@ -269,7 +269,10 @@ void psmac_display_init(uint8_t *win)
     vc_fresh = 1;
 
     if (se_card) screen_init(&scr[0], win, PSMB_OFF_DISPLAY, PSMB_OFF_BOUNCE, PSMB_SE_FRAME_SIZE, w0, h0, 1);
-    else screen_init(&scr[0], win, PSMB_OFF_DISPLAY, PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE, w0, h0, 0);
+    /* a one-screen card on the SE board (mac.hdmi=log or mirror, mac.console=hdmi) is the SE's screen: one bit only,
+       as the SE shows nothing else (psmac_se_mark takes 1-bit frames). With colour depths offered, a depth kept in
+       parameter RAM or chosen in Monitors froze the SE's screen while the Mac went on (a tester's SE on 0.21) */
+    else screen_init(&scr[0], win, PSMB_OFF_DISPLAY, PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE, w0, h0, psmac_board_se && !psmac_board_solo);
     if (nscr == 2) screen_init(&scr[1], win, PSMB_OFF_DISPLAY2, PSMB_OFF_BOUNCE2, PSMB_BOUNCE2_SIZE, w1, h1, 0);
     vcs = nscr == 2 ? &scr[1] : &scr[0];
     if (nscr == 2)

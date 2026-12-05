@@ -1823,7 +1823,7 @@ static void declrom_crc(uint8_t *top)
     *(uint32_t *)(fb + 8) = BE32(crc);
 }
 static int declrom_aux_reach;                  /* A/UX's tables are on: slot $A's modes outside its own megabyte leave the list (docs/26) */
-static int declrom_resize(uint8_t *top, uint8_t rid, uint32_t slot, uint32_t w, uint32_t h, uint32_t win_mac, uint32_t win_size)
+static int declrom_resize(uint8_t *top, uint8_t rid, uint32_t slot, uint32_t w, uint32_t h, uint32_t win_mac, uint32_t win_size, int one_bit_only)
 {
     extern uint32_t psmac_display_mode_base(uint32_t w, uint32_t h, uint32_t depth, uint32_t win_mac, uint32_t win_size, int one_bit_only);
     uint8_t *fb = top - 20;
@@ -1845,7 +1845,7 @@ static int declrom_resize(uint8_t *top, uint8_t rid, uint32_t slot, uint32_t w, 
         uint32_t depth = 1u << i;
         if (BE16(*(uint16_t *)(b + 32)) != depth) continue;    /* vpPixelSize (VPBlock offset 32): not a mode this file has as the rule says */
         if (!i) { oh = BE16(*(uint16_t *)(b + 10)) - BE16(*(uint16_t *)(b + 6)); ow = BE16(*(uint16_t *)(b + 12)) - BE16(*(uint16_t *)(b + 8)); }
-        uint32_t base = psmac_display_mode_base(w, h, depth, win_mac, win_size, 0);
+        uint32_t base = psmac_display_mode_base(w, h, depth, win_mac, win_size, one_bit_only);
         if (declrom_aux_reach && slot == PSMB_SLOT2 && base == PSMB_FB_BIG_PHYS) base = 0;   /* A/UX does not map $90000000 */
         if (!base) { list_drop(m); continue; }
         *(uint32_t *)b = BE32(base - devbase);          /* vpBaseOffset: wraps round to the right address in 32 bits */
@@ -1977,7 +1977,7 @@ int psmac_declrom_rescreen(uint32_t w, uint32_t h)
     if (!rescreen_len || !rescreen_top) return 0;
     uint8_t *lo = rescreen_top - rescreen_len;
     memcpy(lo, rescreen_copy, rescreen_len);
-    int k = declrom_resize(rescreen_top, rescreen_rid, rescreen_slot, w, h, rescreen_win, rescreen_winsize);
+    int k = declrom_resize(rescreen_top, rescreen_rid, rescreen_slot, w, h, rescreen_win, rescreen_winsize, 0);
     arm_flush_cache((uintptr_t)lo, rescreen_len);
     return k;
 }
@@ -2276,12 +2276,14 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
                SE's; mac.screen or the firmware's size elsewhere). The SE file's own slot-9 screen is
                the SE's one bit and stays as it is. */
             if (two) rescreen_keep((uint8_t *)slot2_rom + slot2_len, slot2_len, 0x80, PSMB_SLOT2, win2, PSMB_BOUNCE2_SIZE);
-            if (two && !declrom_resize((uint8_t *)slot2_rom + slot2_len, 0x80, PSMB_SLOT2, screen_w, screen_h, win2, PSMB_BOUNCE2_SIZE))
+            if (two && !declrom_resize((uint8_t *)slot2_rom + slot2_len, 0x80, PSMB_SLOT2, screen_w, screen_h, win2, PSMB_BOUNCE2_SIZE, 0))
                 kprintf("[PSMAC] declaration ROM: slot $A's video sResource not found; its screen stays as the file has it\n");
             if (!se_card && !no_declrom) {
                 uint32_t w0 = psmac_board_se && !psmac_board_solo ? 512 : screen_w, h0 = psmac_board_se && !psmac_board_solo ? 342 : screen_h;
                 if (!(psmac_board_se && !psmac_board_solo)) rescreen_keep(dr + PSMB_DECLROM_SIZE, declrom_len, 0x84, 9, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE);
-                declrom_resize(dr + PSMB_DECLROM_SIZE, 0x84, 9, w0, h0, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE);
+                /* on the SE board this card is the SE's screen: its one bit only, as the display block (psmac_display.c) */
+                declrom_resize(dr + PSMB_DECLROM_SIZE, 0x84, 9, w0, h0, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE,
+                               psmac_board_se && !psmac_board_solo);
             }
             psmac_display_layout(se_card, two); }
     }
