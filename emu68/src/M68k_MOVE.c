@@ -459,11 +459,12 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
                 case 4:
                     immediate_value = cache_read_32(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
                     break;
+                /* Sign-extended: when an ext/extb was fused, size becomes 4 below and N is taken from all 32 bits */
                 case 2:
-                    immediate_value = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
+                    immediate_value = (int16_t)cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
                     break;
                 case 1:
-                    immediate_value = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & 0xff;
+                    immediate_value = (int8_t)(cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & 0xff);
                     break;
             }
         }
