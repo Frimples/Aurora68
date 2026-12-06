@@ -89,6 +89,10 @@ extern struct psmac_spwatch psmac_spwatch;
 static inline uint64_t psmac_read_sp(void) { uint64_t v; __asm__ volatile("mov %0, sp" : "=r"(v)); return v; }
 void psmac_sp_mismatch(int kind, uint64_t sp, uint64_t elr, uint64_t x30, uint32_t pc);
 #define PSMAC_FRAME_BRK 0x6868              /* psmac_emit_frame_check's BRK (psmac_mmufault.c) */
+/* The call frame's guard (docs/27 section 13, docs/08 item 184): the mark and check around a block's C helper, and the
+   JIT loop's stack pointer and entry checks. On with mac.linux or mac.mmu=full, where the freeze was seen; off for Mac
+   OS, where they cost speed (MacQuake68k); mac.framecheck=on|off decides. Set once, before anything is translated. */
+extern uint32_t psmac_frame_guard;
 int psmac_frame_lost(uint64_t *ctx, uint64_t elr);
 void psmac_frame_stats(uint32_t *lost, uint32_t *recovered);
 void psmac_fatal(const char *fmt, ...);  /* psmac_bus.c: kprintf, and kept for every heartbeat and for aurora68.log */

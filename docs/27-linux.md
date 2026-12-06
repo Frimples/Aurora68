@@ -598,6 +598,13 @@ run with these changes. That last run met Linux's own `WARNING: kernel/time/hrti
 `dl_task_timer` in the timer tick (an enqueued timer forwarded), the fair server's timer again (section 11's idle
 stall); Linux went on.
 
+**Later (6 December 2026).** MacQuake68k on 0.21 showed the same picture (the 68k's registers reloaded from the JIT
+loop's frame), and its cause was found: a conditional exit's TBZ/TBNZ out of reach in a very long block, landing
+inside a C call's save and restore sequence (docs/08 item 183). That explains "how the code after the call was
+reached" here too, though it is not proven for this freeze. The mark and check and the loop's checks are now the
+call frame's guard (`mac.framecheck=on|off`), on by default with `mac.linux` and `mac.mmu=full`, off for Mac OS
+(docs/08 item 184).
+
 ## 14. Open
 
 - The second stage's speed: the disk's is section 10's virtio disk now; the address-space switches (about a

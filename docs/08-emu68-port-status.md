@@ -8531,3 +8531,20 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
      shorter, so it is less likely to meet the limit.
    - Tested: `jitfar.s` gives -2 taken, 150 not taken, and -2 from the cache; `jitrom.s` passes; System 7.1 reaches
      the Finder on the solo board in 26.6 s with no reach report. To be confirmed: Quake on the tester's SE.
+
+184. **The call frame's guard is switchable, off for Mac OS (6 December 2026).** The tester's SE ran MacQuake68k to
+   the end with item 183's kernel, but more slowly than before. That kernel still had everything commit 484cec7 added
+   for Linux's second freeze (docs/27 section 13): a mark before each block's call into C (the exact FPU, PMMU, MOVES,
+   fetch faults) and a check after it (9 instructions per call), and in the JIT loop a stack pointer check, an entry
+   check and the `mac.frametest` hook on every return from a block. Item 183's out-of-reach branch is the likely
+   cause of that freeze too: its picture was the same.
+   - `psmac_frame_guard` (psmac.h) now decides all of these. `mac.framecheck=on|off` sets it; without the option it
+     is on with `mac.linux` or `mac.mmu=full`, where the freeze was seen, and off otherwise. It is fixed before
+     anything is translated. Off, the loop pays one test per block and the calls have no mark. The boot log says
+     `[PSMAC] call frame guard on|off`.
+   - Measured in QEMU on the solo board (a stand-in ROM, three rounds each, twice): 10 million indirect jumps
+     1.4-1.9 s with either setting, 6 million exact-FPU operations 2.2-2.6 s with either. Under QEMU the guard's cost
+     is within the noise (perhaps 5% on the jumps), so it may not be what the tester saw; the tester's SE decides
+     (Quake's timedemo with each setting and on 0.19).
+   - Tested: `tools/jitrom.sh` (with and without `mac.jitcheck=1`), `jitfar.s` with the guard off and on, and
+     `mac.framecheck=on mac.frametest=100`: the block entered after its call was caught and recovered (1 of 1).

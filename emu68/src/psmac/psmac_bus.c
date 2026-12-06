@@ -2005,6 +2005,15 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
        into the boot arguments before anything reads them, and the file is renamed so that it happens once */
     { extern void psmac_recovery_once_early(const void *, uint32_t); psmac_recovery_once_early(rom, rom_sz); }
     psmac_read_options();
+    {   /* the call frame's guard (psmac.h) */
+        const char *g = psmac_option("mac.framecheck"), *m = psmac_option("mac.mmu"), *l = psmac_option("mac.linux");
+        if (g && g[0]) {
+            psmac_frame_guard = g[0] == 'o' ? g[1] == 'n' : g[0] == '1' || g[0] == 'y';
+        } else {
+            psmac_frame_guard = (l && l[0]) || (m && m[0] == 'f');
+        }
+        kprintf("[PSMAC] call frame guard %s (mac.framecheck=on|off)\n", psmac_frame_guard ? "on" : "off");
+    }
     { extern void psmac_fpu_init(void); psmac_fpu_init(); }          /* mac.fpu: exact or double (psmac_fpu.c) */
     /* the card's config.txt and aurora68-display.txt, before the screen's size is decided: PiDisplay's
        rotation turns it, and in the testbed mac.hdmisim=1 makes the firmware's buffer the mode they set */
@@ -2565,6 +2574,7 @@ void psmac_log_attach(uint8_t *win)
 /* psmac_card.c (aurora68.log): the ring's bytes, oldest first, at most max; returns how many */
 struct psmac_core0 psmac_core0;
 struct psmac_spwatch psmac_spwatch;
+uint32_t psmac_frame_guard = 1;
 /* core 0: the stack pointer differs from the JIT loop's (psmac.h); the first case kept, every one counted, the first
    eight said at once (core 0, in the JIT loop or the abort handler: kprintf only) */
 void psmac_sp_mismatch(int kind, uint64_t sp, uint64_t elr, uint64_t x30, uint32_t pc)

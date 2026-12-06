@@ -214,6 +214,8 @@ uint32_t psmac_mmu_fetch_fault(uint32_t pc, uint32_t addr, uint64_t *regs, uint3
 #define PSMAC_FRAME_MARK_HI 0x68a0u
 void psmac_emit_frame_mark(struct TranslatorContext *ctx)
 {
+    if (!psmac_frame_guard)
+        return;
     EMIT(ctx,
         mov_immed_u16(2, PSMAC_FRAME_MARK_LO, 0),
         movk_immed_u16(2, PSMAC_FRAME_MARK_HI, 1),
@@ -223,6 +225,8 @@ void psmac_emit_frame_mark(struct TranslatorContext *ctx)
 /* right after the blr: x0 is the helper's result, x1 and x2 come back from the frame later */
 void psmac_emit_frame_check(struct TranslatorContext *ctx)
 {
+    if (!psmac_frame_guard)
+        return;
     EMIT(ctx,
         ldr_offset(31, 1, 248),
         mov_immed_u16(2, PSMAC_FRAME_MARK_LO, 0),

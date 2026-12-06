@@ -189,9 +189,9 @@ static inline int psmac_unit_space_ok(const struct M68KTranslationUnit *u)
 #endif
 #ifdef PSMAC
 #define PSMAC_SP_ENTRY() do { psmac_spwatch.loop_sp = psmac_read_sp(); } while (0)
-#define PSMAC_SP_CHECK() do { uint64_t sp_ = psmac_read_sp(); \
+#define PSMAC_SP_CHECK() do { if (unlikely(psmac_frame_guard)) { uint64_t sp_ = psmac_read_sp(); \
         if (unlikely(sp_ != psmac_spwatch.loop_sp)) { M68K_SaveContext(ctx); psmac_sp_mismatch(1, sp_, 0, 0, ctx->PC); \
-            M68K_LoadContext(ctx); } } while (0)
+            M68K_LoadContext(ctx); } } } while (0)
 #else
 #define PSMAC_SP_ENTRY() do { } while (0)
 #define PSMAC_SP_CHECK() do { } while (0)
@@ -834,21 +834,24 @@ void JITLoopWithCRC32()
 
         ARMCode = node->mt_ARMEntryPoint;
 #ifdef PSMAC
-        /* the entry must be the start of the unit's code (psmac_mmufault.c, the missing call frame: docs/27 section 13);
-           the soft flush's tag in the top byte is left to SYSValidateUnit */
-        if (unlikely((((uintptr_t)ARMCode ^ (uintptr_t)&node->mt_ARMCode[0]) & 0x00ffffeffffffffful) != 0))
-        {
-            extern void psmac_bad_entry(void *unit, void *entry, uint32_t pc);
-            psmac_bad_entry(node, (void *)ARMCode, (uint32_t)PC);
-            ARMCode = node->mt_ARMEntryPoint;
-        }
-        {   /* mac.frametest=N (psmac_fpu.c): the block entered once after its FPU call, without its frame */
-            extern uint32_t psmac_frametest_pc; extern uint64_t psmac_frametest_arm;
-            if (unlikely(psmac_frametest_pc != 0) && psmac_frametest_pc == (uint32_t)PC) {
-                psmac_frametest_pc = 0;
-                kprintf("[PSMAC] mac.frametest: the block for %08x entered at %llx, after its FPU call\n", (uint32_t)PC,
-                        (unsigned long long)psmac_frametest_arm);
-                ARMCode = (void *)(uintptr_t)psmac_frametest_arm;
+        /* the call frame's guard (psmac.h): one test per block when it is off */
+        if (unlikely(psmac_frame_guard)) {
+            /* the entry must be the start of the unit's code (psmac_mmufault.c, the missing call frame: docs/27
+               section 13); the soft flush's tag in the top byte is left to SYSValidateUnit */
+            if (unlikely((((uintptr_t)ARMCode ^ (uintptr_t)&node->mt_ARMCode[0]) & 0x00ffffeffffffffful) != 0))
+            {
+                extern void psmac_bad_entry(void *unit, void *entry, uint32_t pc);
+                psmac_bad_entry(node, (void *)ARMCode, (uint32_t)PC);
+                ARMCode = node->mt_ARMEntryPoint;
+            }
+            {   /* mac.frametest=N (psmac_fpu.c): the block entered once after its FPU call, without its frame */
+                extern uint32_t psmac_frametest_pc; extern uint64_t psmac_frametest_arm;
+                if (unlikely(psmac_frametest_pc != 0) && psmac_frametest_pc == (uint32_t)PC) {
+                    psmac_frametest_pc = 0;
+                    kprintf("[PSMAC] mac.frametest: the block for %08x entered at %llx, after its FPU call\n",
+                            (uint32_t)PC, (unsigned long long)psmac_frametest_arm);
+                    ARMCode = (void *)(uintptr_t)psmac_frametest_arm;
+                }
             }
         }
 #endif
