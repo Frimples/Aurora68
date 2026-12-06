@@ -55,6 +55,20 @@ void psmac_mmu_jit_insn(struct TranslatorContext *ctx, uint16_t *pc);
 uint32_t psmac_mmu_jit_reserve_words(uint32_t depth);
 uint32_t psmac_mmu_jit_finish(void *dst);
 int psmac_mmu_jit_fetch(struct TranslatorContext *ctx, uint16_t *in_code, uint16_t *block_start, int insn_count);
+
+/* The longest a block's code and its exits' code may grow: TBZ/TBNZ reach 8191 instructions, less room for the
+   instruction that crosses the line and the block's epilogue (docs/08 item 183) */
+#define PSMAC_BLOCK_REACH 7168
+
+/* An exit's branch that cannot reach its code is said, not encoded wrong in silence */
+static void psmac_exit_reach(intptr_t distance, intptr_t limit)
+{
+    static uint32_t reports;
+    if (distance > limit && reports++ < 16) {
+        kprintf("[PSMAC:JIT] a block exit's branch is %ld instructions from its code, beyond its reach of %ld\n",
+                (long)distance, (long)limit);
+    }
+}
 #endif
 
 void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *offset)
@@ -382,6 +396,12 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
        points a little way ahead ends the block before that address: what is there is translated
        when execution reaches it. */
     uint16_t *smc_stop = NULL;
+    /* A conditional exit's code is moved to the end of the block (the exit list below), and a TBZ or TBNZ
+       reaches only 8191 instructions: the fixup kept the low 14 bits of a longer distance, and the branch
+       went backwards into the block. MacQuake68k 1.0.2's block of 8610 instructions, each FPU instruction a
+       call, crossed that line on 0.21 when the call frame's mark and check made every call 9 instructions
+       longer (docs/08 item 183). So the block ends before its code and its exits' code can reach that far. */
+    uint32_t exit_words = 0;
 #endif
 
     while (break_loop == FALSE && soft_break == FALSE && insn_count < var_EMU68_M68K_INSN_DEPTH)
@@ -402,6 +422,8 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             }
         }
         if (insn_count && in_code == smc_stop)
+            break;
+        if (insn_count && (uint32_t)(ctx.tc_CodePtr - ctx.tc_CodeStart) + exit_words > PSMAC_BLOCK_REACH)
             break;
         if ((in_code[0] & 0xf1ff) == 0x41fa || in_code[0] == 0x487a) {
             uint16_t *t = (uint16_t *)((uintptr_t)in_code + 2 + (int16_t)in_code[1]);
@@ -499,6 +521,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
             eb->eb_Type = MARKER_EXIT_BLOCK;
             eb->eb_InstructionCount = insn_count;
+#ifdef PSMAC
+            exit_words += insn_count;
+#endif
             eb->eb_FixupType = fixup_type;
             eb->eb_FixupLocation = ctx.tc_CodePtr - fixup_target;
 
@@ -526,6 +551,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
             eb->eb_Type = MARKER_DOUBLE_EXIT;
             eb->eb_InstructionCount = insn_count;
+#ifdef PSMAC
+            exit_words += insn_count;
+#endif
             eb->eb_Fixup1Type = fixup1_type;
             eb->eb_Fixup1Location = ctx.tc_CodePtr - fixup1_target;
             eb->eb_Fixup2Type = fixup2_type;
@@ -699,6 +727,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             switch (eb2->eb_Fixup1Type)
             {
                 case FIXUP_BCC:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb2->eb_Fixup1Location, 0x3ffff);
+#endif
                     op = I32(*eb2->eb_Fixup1Location);
                     op &= ~(0x7ffff << 5);
                     op |= ((old_end - eb2->eb_Fixup1Location) & 0x7ffff) << 5;
@@ -706,6 +737,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                     break;
 
                 case FIXUP_TBZ:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb2->eb_Fixup1Location, 0x1fff);
+#endif
                     op = I32(*eb2->eb_Fixup1Location);
                     op &= ~(0x3fff << 5);
                     op |= ((old_end - eb2->eb_Fixup1Location) & 0x3fff) << 5;
@@ -719,6 +753,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             switch (eb2->eb_Fixup2Type)
             {
                 case FIXUP_BCC:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb2->eb_Fixup2Location, 0x3ffff);
+#endif
                     op = I32(*eb2->eb_Fixup2Location);
                     op &= ~(0x7ffff << 5);
                     op |= ((old_end - eb2->eb_Fixup2Location) & 0x7ffff) << 5;
@@ -726,6 +763,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                     break;
 
                 case FIXUP_TBZ:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb2->eb_Fixup2Location, 0x1fff);
+#endif
                     op = I32(*eb2->eb_Fixup2Location);
                     op &= ~(0x3fff << 5);
                     op |= ((old_end - eb2->eb_Fixup2Location) & 0x3fff) << 5;
@@ -748,6 +788,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             switch (eb->eb_FixupType)
             {
                 case FIXUP_BCC:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb->eb_FixupLocation, 0x3ffff);
+#endif
                     op = I32(*eb->eb_FixupLocation);
                     op &= ~(0x7ffff << 5);
                     op |= ((old_end - eb->eb_FixupLocation) & 0x7ffff) << 5;
@@ -755,6 +798,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                     break;
 
                 case FIXUP_TBZ:
+#ifdef PSMAC
+                    psmac_exit_reach(old_end - eb->eb_FixupLocation, 0x1fff);
+#endif
                     op = I32(*eb->eb_FixupLocation);
                     op &= ~(0x3fff << 5);
                     op |= ((old_end - eb->eb_FixupLocation) & 0x3fff) << 5;

@@ -8506,3 +8506,28 @@ WiFi first; docs/12 orders the bring-up and supersedes the hardware items below.
    the test kernel the SE's screen works with HDMI as the log, no external screen needed. The two-screen setup (`mac.hdmi=screen` with
    `aurora68-se.declrom`) is unchanged: its slot 9 screen was already one bit, and HDMI keeps every depth. MAME's SE
    (`mac.board=se mac.console=hdmi`, the 512 x 342 declaration ROM): `slot $9's screen kept at 512x342, 1 depth`.
+
+183. **MacQuake68k on 0.21: a conditional exit's branch out of reach after the call frame's mark (6 December 2026).**
+   Items 180-182 (on the branch `fpu-pc`, with their diagnostic kernels) followed a tester's report that MacQuake68k
+   1.0.2 ran on 0.19 and stopped on 0.21: an F-line at 06fc1d86, which holds a MOVEA, and in a test kernel a freeze
+   with the 68k's registers reloaded from the JIT loop's frame. The registers were the same, word for word, in every
+   run. Bisect kernels: 0.21 with `mac.iwmprewarm=off` stopped the same way; 0.21 without commit 484cec7 (the call
+   frame's mark and check) ran Quake to the end and shut down cleanly.
+   - The cause is not in the mark itself. A conditional exit's code is moved to the end of its block (the exit
+     list in `M68K_Translate`). When the condition is in the 68k SR rather than the host's flags, the branch is a
+     TBZ or TBNZ on the SR register, which reaches 8191 instructions. The fixup kept the low 14 bits of the distance
+     without checking it (`& 0x3fff`), so a longer one became a backward branch into the middle of the block.
+   - Quake's block 06fc1c7e-06fc207c is 8610 ARM instructions long, nearly all of them exact-FPU calls. The mark
+     and the check add 9 instructions to each call, and that took the distance from the block's early exits to
+     their code past 8191. 0.19's shorter calls stayed inside it. A branch that lands in a call's save and restore
+     sequence explains each symptom: registers reloaded from the wrong place, the PC behind, the SR 1e80.
+   - `tools/jitrom/jitfar.s` (`JITSRC=tools/jitrom/jitfar.s tools/jitrom.sh`) builds such a block: a BEQ after a MOVE
+     to CCR, then 150 exact-FPU instructions. On the 0.21 kernel, the taken branch jumped below the code arena and
+     core 0 stopped (`ELR ffffffeffffffb84`, the 68k PC at the BEQ).
+   - The fix (`M68k_Translator.c`, under `PSMAC`): a block ends before its code plus its exits' code passes 7168
+     instructions (`PSMAC_BLOCK_REACH`: 8191, less room for the instruction that crosses the line and the
+     epilogue). Every exit fixup checks its reach and logs `[PSMAC:JIT] a block exit's branch is N instructions from
+     its code` instead of encoding a wrong branch in silence. Upstream Emu68 has the same fixups, but its calls are
+     shorter, so it is less likely to meet the limit.
+   - Tested: `jitfar.s` gives -2 taken, 150 not taken, and -2 from the cache; `jitrom.s` passes; System 7.1 reaches
+     the Finder on the solo board in 26.6 s with no reach report. To be confirmed: Quake on the tester's SE.
