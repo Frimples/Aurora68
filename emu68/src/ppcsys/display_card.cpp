@@ -54,6 +54,15 @@ constexpr int CARD_IRQ_SLOT_A1 = 23;
 constexpr uint32_t VBL_MICROSECONDS = 16667;        // 60 vertical blanks a second
 constexpr uint32_t REG_VBL_STATUS = 0x54;           // read: 1 when a vertical blank is waiting; write: acknowledged
 constexpr uint32_t MAGIC = 0x41363844u;             // 'A68D'
+constexpr uint32_t VERSION = 2;                     // 2: the pointer below
+// The pointer (docs/ppc/09-display-card.md section 4). Writing them changes no row of the picture
+constexpr uint32_t REG_CURSOR_X = 0x60;             // the image's top left corner, signed
+constexpr uint32_t REG_CURSOR_Y = 0x64;
+constexpr uint32_t REG_CURSOR_VISIBLE = 0x68;
+constexpr uint32_t REG_CURSOR_SIZE = 0x6C;          // width in bits 0-15, height in 16-31, each at most 32
+constexpr uint32_t REG_CURSOR_COLOR_INDEX = 0x70;
+constexpr uint32_t REG_CURSOR_COLOR_DATA = 0x74;    // 00RRGGBB; the index moves on by one
+constexpr uint32_t REG_CURSOR_IMAGE = 0x400;        // 32 rows of 32 bytes, a byte a pixel, four to a word
 
 uint32_t barValue(const DisplayCard* card, int bar)
 {
@@ -128,7 +137,7 @@ uint32_t registerRead(const DisplayCard* card, uint32_t offset)
         case REG_MAGIC:
             return MAGIC;
         case REG_VERSION:
-            return 1;
+            return VERSION;
         case REG_MODE_COUNT:
             return card->mode_count;
         case REG_MODE_SELECT:
@@ -161,13 +170,55 @@ uint32_t registerRead(const DisplayCard* card, uint32_t offset)
             return card->vbl_enabled ? 1 : 0;
         case REG_VBL_STATUS:
             return card->vbl_pending ? 1 : 0;
+        case REG_CURSOR_X:
+            return (uint32_t)card->cursor_x;
+        case REG_CURSOR_Y:
+            return (uint32_t)card->cursor_y;
+        case REG_CURSOR_VISIBLE:
+            return card->cursor_visible ? 1 : 0;
+        case REG_CURSOR_SIZE:
+            return card->cursor_width | (card->cursor_height << 16);
         default:
             return 0;
     }
 }
 
+// A pointer register: true if `offset` is one
+bool cursorWrite(DisplayCard* card, uint32_t offset, uint32_t value)
+{
+    if (offset >= REG_CURSOR_IMAGE && offset < REG_CURSOR_IMAGE + CARD_CURSOR_SIZE * CARD_CURSOR_SIZE) {
+        uint8_t* pixels = &card->cursor_image[offset - REG_CURSOR_IMAGE];
+        for (int i = 0; i < 4; i++) {
+            pixels[i] = (uint8_t)(value >> (24 - i * 8));       // the leftmost pixel in the high byte
+        }
+    } else if (offset == REG_CURSOR_X) {
+        card->cursor_x = (int32_t)value;
+    } else if (offset == REG_CURSOR_Y) {
+        card->cursor_y = (int32_t)value;
+    } else if (offset == REG_CURSOR_VISIBLE) {
+        card->cursor_visible = value != 0;
+    } else if (offset == REG_CURSOR_SIZE) {
+        const uint32_t width = value & 0xFFFF;
+        const uint32_t height = value >> 16;
+        card->cursor_width = width < CARD_CURSOR_SIZE ? width : CARD_CURSOR_SIZE;
+        card->cursor_height = height < CARD_CURSOR_SIZE ? height : CARD_CURSOR_SIZE;
+    } else if (offset == REG_CURSOR_COLOR_INDEX) {
+        card->cursor_color_index = value & 0xFF;
+    } else if (offset == REG_CURSOR_COLOR_DATA) {
+        card->cursor_colors[card->cursor_color_index] = value & 0xFFFFFF;
+        card->cursor_color_index = (card->cursor_color_index + 1) & 0xFF;
+    } else {
+        return false;
+    }
+    card->cursor_moves++;
+    return true;
+}
+
 void registerWrite(Gossamer* machine, DisplayCard* card, uint32_t offset, uint32_t value)
 {
+    if (cursorWrite(card, offset, value)) {
+        return;
+    }
     card->changed = true;
     switch (offset) {
         case REG_MODE_SELECT:
@@ -275,6 +326,10 @@ void resetCard(Gossamer* machine, DisplayCard* card)
     card->blanked = false;
     card->vbl_enabled = false;
     card->vbl_pending = false;
+    card->cursor_visible = false;
+    card->cursor_width = 0;
+    card->cursor_height = 0;
+    card->cursor_moves++;
     placeCard(machine, card);
 }
 
@@ -407,6 +462,27 @@ bool gossamerCardChanged(Gossamer* machine, int index)
     return changed;
 }
 
+namespace {
+
+// The pointer over row `y` of the picture, where `mode` says it is
+void drawCursor(const DisplayCard* card, const DisplayMode* mode, uint32_t y, uint32_t* pixels)
+{
+    const int32_t line = (int32_t)y - mode->cursor_y;
+    if (!mode->card_cursor || line < 0 || line >= (int32_t)mode->cursor_height) {
+        return;
+    }
+    const uint8_t* image = &card->cursor_image[(uint32_t)line * CARD_CURSOR_SIZE];
+    for (uint32_t i = 0; i < mode->cursor_width; i++) {
+        const int32_t x = mode->cursor_x + (int32_t)i;
+        if (x < 0 || x >= (int32_t)mode->width || image[i] == CARD_CURSOR_CLEAR) {
+            continue;
+        }
+        pixels[x] = image[i] == CARD_CURSOR_INVERT ? pixels[x] ^ 0xFFFFFFu : card->cursor_colors[image[i]];
+    }
+}
+
+}  // namespace
+
 bool gossamerCardMode(const Gossamer* machine, int index, DisplayMode* mode)
 {
     const DisplayCard* card = &machine->cards[index];
@@ -422,6 +498,12 @@ bool gossamerCardMode(const Gossamer* machine, int index, DisplayMode* mode)
     mode->offset = card->offset;
     mode->frame_microseconds = 16667;
     mode->blanked = card->blanked;
+    // The pointer as it is now: a host draws a whole picture, or the rows of a move, with one place for it
+    mode->card_cursor = card->cursor_visible && card->cursor_width != 0 && card->cursor_height != 0;
+    mode->cursor_x = card->cursor_x;
+    mode->cursor_y = card->cursor_y;
+    mode->cursor_width = card->cursor_width;
+    mode->cursor_height = card->cursor_height;
     return true;
 }
 
@@ -462,6 +544,7 @@ void gossamerCardRow(const Gossamer* machine, int index, const DisplayMode* mode
             }
             break;
     }
+    drawCursor(card, mode, y, pixels);
 }
 
 }  // namespace Emu68::PPC

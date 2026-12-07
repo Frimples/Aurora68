@@ -114,7 +114,9 @@ enum {
     cscSetDefaultMode = 9,
     cscSwitchMode = 10,
     cscSetSync = 11,
-    cscSavePreferredConfiguration = 16
+    cscSavePreferredConfiguration = 16,
+    cscSetHardwareCursor = 22,
+    cscDrawHardwareCursor = 23
 };
 enum {
     cscGetMode = 2,
@@ -133,7 +135,8 @@ enum {
     cscGetPreferredConfiguration = 16,
     cscGetNextResolution = 17,
     cscGetVideoParameters = 18,
-    cscSupportsHardwareCursor = 22
+    cscSupportsHardwareCursor = 22,
+    cscGetHardwareCursorDrawState = 23
 };
 
 enum {
@@ -278,6 +281,75 @@ typedef struct PACKED {
     UInt32 csReserved;
 } VDPreferredConfigRec;
 
+/* The hardware cursor (Designing PCI Cards and Drivers, SetHardwareCursor to GetHardwareCursorDrawState and
+ * VSLPrepareCursorForHardwareCursor) */
+typedef struct PACKED {
+    void* csCursorRef;
+    UInt32 csReserved1;
+    UInt32 csReserved2;
+} VDSetHardwareCursorRec;
+
+typedef struct PACKED {
+    SInt32 csCursorX;               /* the image's top left corner: the hot spot is already allowed for */
+    SInt32 csCursorY;
+    UInt32 csCursorVisible;
+    UInt32 csReserved1;
+    UInt32 csReserved2;
+} VDDrawHardwareCursorRec;
+
+typedef struct PACKED {
+    UInt32 csSupportsHardwareCursor;
+    UInt32 csReserved1;
+    UInt32 csReserved2;
+} VDSupportsHardwareCursorRec;
+
+typedef struct PACKED {
+    SInt32 csCursorX;
+    SInt32 csCursorY;
+    UInt32 csCursorVisible;
+    UInt32 csCursorSet;             /* the last SetHardwareCursor worked */
+    UInt32 csReserved1;
+    UInt32 csReserved2;
+} VDHardwareCursorDrawStateRec;
+
+enum {
+    kTransparentEncoding = 0,       /* indexes of specialEncodings */
+    kInvertingEncoding = 1,
+    kTransparentEncodedPixel = 0x01,
+    kInvertingEncodedPixel = 0x04
+};
+
+typedef struct PACKED {
+    UInt16 majorVersion;            /* 1 */
+    UInt16 minorVersion;            /* 0 */
+    UInt32 height;                  /* the largest pointer the card takes */
+    UInt32 width;
+    UInt32 bitDepth;
+    UInt32 maskBitDepth;            /* 0 */
+    UInt32 numColors;
+    UInt32* colorEncodings;         /* the pixel value of each entry of the colour table */
+    UInt32 flags;                   /* 0 */
+    UInt32 supportedSpecialEncodings;
+    UInt32 specialEncodings[16];
+} HardwareCursorDescriptorRec;
+
+typedef struct PACKED {
+    SInt32 ctSeed;
+    SInt16 ctFlags;
+    SInt16 ctSize;                  /* entries less one */
+    ColorSpec ctTable[1];
+} ColorTable;
+
+typedef struct PACKED {
+    UInt16 majorVersion;            /* 1 */
+    UInt16 minorVersion;            /* 0 */
+    UInt32 cursorHeight;            /* set by VSLPrepareCursorForHardwareCursor: the pointer's own size */
+    UInt32 cursorWidth;
+    ColorTable* colorMap;           /* the driver's, room for numColors entries */
+    UInt8* hardwareCursor;          /* the driver's: rows of cursorWidth pixels */
+    UInt32 reserved[6];
+} HardwareCursorInfoRec;
+
 /* Time and the vertical blanking interrupt the cursor is drawn by (Display Device Driver Guide, Driver Services) */
 typedef struct {
     UInt32 hi;
@@ -312,5 +384,7 @@ OSStatus SetInterruptTimer(const AbsoluteTime* expiration, SecondaryInterruptHan
                            TimerID* timer);
 OSStatus VSLNewInterruptService(const RegEntryID* device, UInt32 service_type, InterruptServiceIDType* service);
 OSStatus VSLDoInterruptService(InterruptServiceIDType service);
+UInt8 VSLPrepareCursorForHardwareCursor(void* cursor_ref, HardwareCursorDescriptorRec* descriptor,
+                                        HardwareCursorInfoRec* info);
 
 #endif

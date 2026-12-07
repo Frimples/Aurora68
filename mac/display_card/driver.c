@@ -7,7 +7,9 @@
  * ROM gives Mac OS this driver as the property driver,AAPL,MacOS,PowerPC. The Display Manager asks the driver
  * which resolutions there are (cscGetNextResolution), what each looks like at each depth
  * (cscGetVideoParameters), and switches between them (cscSwitchMode, cscSetMode); QuickDraw draws into the
- * frame buffer directly. Written from Apple's Designing PCI Cards and Drivers for Power Macintosh Computers and
+ * frame buffer directly. The card's pointer (cscSetHardwareCursor, cscDrawHardwareCursor) is drawn over the picture
+ * by the host, so that moving it rewrites no pixel of the frame buffer (docs/ppc/09-display-card.md section 4).
+ * Written from Apple's Designing PCI Cards and Drivers for Power Macintosh Computers and
  * the Display Device Driver Guide; built with powerpc-linux-gnu-gcc in small-data mode and made a PEF
  * container by tools/mac/elf2pef.py (the reasons are in glue.S).
  */
@@ -16,6 +18,7 @@
 /* The card's registers (display_card.cpp), as 32-bit words */
 enum {
     REG_MAGIC = 0x00 / 4,
+    REG_VERSION = 0x04 / 4,
     REG_MODE_COUNT = 0x08 / 4,
     REG_MODE_SELECT = 0x0C / 4,
     REG_MODE_WIDTH = 0x10 / 4,
@@ -28,7 +31,14 @@ enum {
     REG_COMMIT = 0x30 / 4,
     REG_BLANK = 0x34 / 4,
     REG_PALETTE_INDEX = 0x40 / 4,
-    REG_PALETTE_DATA = 0x44 / 4
+    REG_PALETTE_DATA = 0x44 / 4,
+    REG_CURSOR_X = 0x60 / 4,
+    REG_CURSOR_Y = 0x64 / 4,
+    REG_CURSOR_VISIBLE = 0x68 / 4,
+    REG_CURSOR_SIZE = 0x6C / 4,
+    REG_CURSOR_COLOR_INDEX = 0x70 / 4,
+    REG_CURSOR_COLOR_DATA = 0x74 / 4,
+    REG_CURSOR_IMAGE = 0x400 / 4    /* 32 rows of 32 bytes */
 };
 #define CARD_MAGIC 0x41363844       /* 'A68D' */
 #define MAX_MODES 16
@@ -50,6 +60,21 @@ static UInt32 preferred_depth_mode = kDepthMode1;
 static UInt8 default_mode;
 static SInt16 gray;
 static UInt8 palette[256 * 3];
+
+/* The pointer: up to 32 x 32, a byte a pixel; values 0 to 253 are colours, 254 inverts, 255 is clear (the card's
+ * CARD_CURSOR_INVERT and CARD_CURSOR_CLEAR) */
+#define CURSOR_SIZE 32
+#define CURSOR_COLORS 254
+#define CURSOR_INVERT 254
+#define CURSOR_CLEAR 255
+static int has_cursor;              /* the card draws a pointer (its version 2) */
+static UInt32 cursor_encodings[CURSOR_COLORS];
+static UInt8 cursor_pixels[CURSOR_SIZE * CURSOR_SIZE];
+static UInt8 cursor_table[8 + CURSOR_COLORS * 8];       /* a ColorTable of CURSOR_COLORS entries */
+static UInt32 cursor_set;           /* the last cscSetHardwareCursor worked */
+static UInt32 cursor_visible;
+static SInt32 cursor_x;
+static SInt32 cursor_y;
 
 /* The vertical blanking interrupt: Mac OS moves and draws the cursor in its VBL tasks, run by
  * VSLDoInterruptService. The card has no interrupt line; a Driver Services timer at 60 Hz stands in for it. */
@@ -131,6 +156,11 @@ static int setMode(UInt32 id, UInt32 depth_mode)
     }
     current_mode = id;
     current_depth_mode = depth_mode;
+    /* After a mode change the pointer is hidden until Mac OS draws it again; its image stays */
+    cursor_visible = 0;
+    if (has_cursor) {
+        registers[REG_CURSOR_VISIBLE] = 0;
+    }
     return 1;
 }
 
@@ -162,6 +192,13 @@ static OSStatus findCard(const RegEntryID* entry)
     }
     if (frame == 0 || registers == 0 || registers[REG_MAGIC] != CARD_MAGIC) {
         return nsDrvErr;
+    }
+    has_cursor = registers[REG_VERSION] >= 2;
+    /* The table's address through a register: as a loop's pointer gcc would make it absolute (glue.S) */
+    UInt32* encodings = cursor_encodings;
+    __asm__("" : "+r"(encodings));
+    for (UInt32 i = 0; i < CURSOR_COLORS; i++) {
+        encodings[i] = i;
     }
     mode_count = registers[REG_MODE_COUNT];
     if (mode_count > MAX_MODES) {
@@ -209,6 +246,64 @@ static void grayPage(void)
     }
 }
 
+/* ---- The pointer ---- */
+
+/* Mac OS's cursor in the card's format through VSLPrepareCursorForHardwareCursor, then into the card: its colours
+ * and its rows. False when it cannot be (too big, too many colours): Mac OS then draws it itself. */
+static int setCursor(void* cursor_ref)
+{
+    HardwareCursorDescriptorRec descriptor;
+    HardwareCursorInfoRec info;
+    UInt8* bytes = (UInt8*)&descriptor;
+    for (UInt32 i = 0; i < sizeof(descriptor); i++) {
+        bytes[i] = 0;
+    }
+    bytes = (UInt8*)&info;
+    for (UInt32 i = 0; i < sizeof(info); i++) {
+        bytes[i] = 0;
+    }
+    descriptor.majorVersion = 1;
+    descriptor.height = CURSOR_SIZE;
+    descriptor.width = CURSOR_SIZE;
+    descriptor.bitDepth = 8;
+    descriptor.numColors = CURSOR_COLORS;
+    descriptor.colorEncodings = cursor_encodings;
+    descriptor.supportedSpecialEncodings = kTransparentEncodedPixel | kInvertingEncodedPixel;
+    descriptor.specialEncodings[kTransparentEncoding] = CURSOR_CLEAR;
+    descriptor.specialEncodings[kInvertingEncoding] = CURSOR_INVERT;
+    info.majorVersion = 1;
+    info.colorMap = (ColorTable*)cursor_table;
+    info.hardwareCursor = cursor_pixels;
+    if (!VSLPrepareCursorForHardwareCursor(cursor_ref, &descriptor, &info) || info.cursorWidth == 0 ||
+        info.cursorWidth > CURSOR_SIZE || info.cursorHeight == 0 || info.cursorHeight > CURSOR_SIZE) {
+        return 0;
+    }
+    const ColorTable* table = (const ColorTable*)cursor_table;
+    UInt32 colors = (UInt32)table->ctSize + 1;
+    if (table->ctSize < 0 || colors > CURSOR_COLORS) {
+        colors = table->ctSize < 0 ? 0 : CURSOR_COLORS;
+    }
+    registers[REG_CURSOR_COLOR_INDEX] = 0;
+    for (UInt32 i = 0; i < colors; i++) {
+        const ColorSpec* color = &table->ctTable[i];
+        registers[REG_CURSOR_COLOR_DATA] = ((UInt32)(color->red >> 8) << 16) | ((UInt32)(color->green >> 8) << 8) |
+                                           (color->blue >> 8);
+    }
+    /* The image's rows are cursorWidth bytes long; the card's are 32, four pixels to a word, clear beyond */
+    const UInt32 width = info.cursorWidth;
+    for (UInt32 y = 0; y < info.cursorHeight; y++) {
+        for (UInt32 x = 0; x < width; x += 4) {
+            UInt32 word = 0;
+            for (UInt32 i = 0; i < 4; i++) {
+                word = (word << 8) | (x + i < width ? cursor_pixels[y * width + x + i] : CURSOR_CLEAR);
+            }
+            registers[REG_CURSOR_IMAGE + y * (CURSOR_SIZE / 4) + x / 4] = word;
+        }
+    }
+    registers[REG_CURSOR_SIZE] = width | (info.cursorHeight << 16);
+    return 1;
+}
+
 static OSStatus control(SInt16 code, void* param)
 {
     switch (code) {
@@ -252,6 +347,23 @@ static OSStatus control(SInt16 code, void* param)
         case cscSetDefaultMode:
             default_mode = *(UInt8*)param;
             return noErr;
+        case cscSetHardwareCursor:
+            /* The place and the visibility stay as they are */
+            cursor_set = has_cursor && setCursor(((VDSetHardwareCursorRec*)param)->csCursorRef);
+            return cursor_set ? noErr : controlErr;
+        case cscDrawHardwareCursor: {
+            const VDDrawHardwareCursorRec* draw = (const VDDrawHardwareCursorRec*)param;
+            if (!cursor_set) {
+                return controlErr;
+            }
+            cursor_x = draw->csCursorX;
+            cursor_y = draw->csCursorY;
+            cursor_visible = draw->csCursorVisible != 0;
+            registers[REG_CURSOR_X] = (UInt32)cursor_x;
+            registers[REG_CURSOR_Y] = (UInt32)cursor_y;
+            registers[REG_CURSOR_VISIBLE] = cursor_visible;
+            return noErr;
+        }
         case cscSavePreferredConfiguration: {
             const VDPreferredConfigRec* config = (const VDPreferredConfigRec*)param;
             preferred_mode = config->csDisplayModeID;
@@ -385,6 +497,17 @@ static OSStatus status(SInt16 code, void* param)
             info->csRefreshRate = 60 << 16;
             info->csMaxDepthMode = (UInt16)(kDepthMode1 + depthCount(mode) - 1);
             info->csResolutionFlags = 0;
+            return noErr;
+        }
+        case cscSupportsHardwareCursor:
+            ((VDSupportsHardwareCursorRec*)param)->csSupportsHardwareCursor = has_cursor ? 1 : 0;
+            return noErr;
+        case cscGetHardwareCursorDrawState: {
+            VDHardwareCursorDrawStateRec* state = (VDHardwareCursorDrawStateRec*)param;
+            state->csCursorX = cursor_x;
+            state->csCursorY = cursor_y;
+            state->csCursorVisible = cursor_visible;
+            state->csCursorSet = cursor_set;
             return noErr;
         }
         case cscGetVideoParameters: {

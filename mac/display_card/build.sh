@@ -14,7 +14,8 @@ python3 tools/mac/elf2pef.py build/card/driver.elf build/card/driver.pef \
     --import DriverServicesLib:DurationToAbsolute --import DriverServicesLib:SetInterruptTimer \
     --import DriverServicesLib:GetInterruptFunctions --import DriverServicesLib:InstallInterruptFunctions \
     --import NameRegistryLib:RegistryPropertyGetSize --import NameRegistryLib:RegistryPropertyGet \
-    --import VideoServicesLib:VSLNewInterruptService --import VideoServicesLib:VSLDoInterruptService
+    --import VideoServicesLib:VSLNewInterruptService --import VideoServicesLib:VSLDoInterruptService \
+    --import VideoServicesLib:VSLPrepareCursorForHardwareCursor
 python3 tools/mac/mkcardrom.py build/card/rom.bin --driver build/card/driver.pef
 # The ROM into the kernel's sources: the kernel's build does not run this toolchain (docs/ppc/09 section 2)
 python3 - <<'PY'

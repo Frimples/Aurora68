@@ -499,11 +499,19 @@ struct DisplayMode {
     uint32_t frame_microseconds;      // machine time between two display_frame calls
     bool blanked;
     bool cursor_visible;              // the guest shows the hardware cursor (gossamerDisplayRow draws it)
+    bool card_cursor;                 // a display card's pointer is shown, where below says (gossamerCardRow draws it)
+    int32_t cursor_x;                 // its top left corner, which may be off the picture
+    int32_t cursor_y;
+    uint32_t cursor_width;
+    uint32_t cursor_height;
 };
 
 // The display card of our own (display_card.cpp, docs/ppc/09-display-card.md): a PCI card whose frame buffer is
 // host memory, whose modes are whatever the host lists, and whose driver comes in its expansion ROM
 constexpr int CARD_MAX_MODES = 16;
+constexpr uint32_t CARD_CURSOR_SIZE = 32;           // the pointer's image: up to 32 x 32, a byte a pixel
+constexpr uint8_t CARD_CURSOR_INVERT = 254;         // a pixel of the image that inverts the picture under it
+constexpr uint8_t CARD_CURSOR_CLEAR = 255;          // one that leaves the picture as it is
 constexpr int CARD_COUNT = 2;                      // slot 14 (the first) and slot 13
 constexpr uint32_t CARD_DEPTH_1 = 1u << 0;          // a mode's depths, as a mask
 constexpr uint32_t CARD_DEPTH_8 = 1u << 3;
@@ -543,6 +551,17 @@ struct DisplayCard {
     uint32_t vbl_ticks;                     // vertical blanks acknowledged by the driver
     int irq;                                // its line at Heathrow (the slot's)
     bool changed;                     // a register changed the picture (the mode, the colours, blanking)
+    // The pointer (docs/ppc/09-display-card.md section 4): drawn over the picture by gossamerCardRow, so that
+    // moving it changes no row of the frame buffer
+    int32_t cursor_x;
+    int32_t cursor_y;
+    bool cursor_visible;
+    uint32_t cursor_width;
+    uint32_t cursor_height;
+    uint32_t cursor_color_index;
+    uint32_t cursor_colors[256];      // 00RRGGBB for the image's values below CARD_CURSOR_INVERT
+    uint8_t cursor_image[CARD_CURSOR_SIZE * CARD_CURSOR_SIZE];
+    uint32_t cursor_moves;            // counts every change to the pointer, for hosts that watch it
 };
 
 struct Gossamer {

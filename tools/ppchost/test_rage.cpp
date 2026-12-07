@@ -5,7 +5,8 @@
 // only as a missing button or a black rectangle somewhere in a long run; here each operation the extensions
 // were seen to use (docs/ppc/04-display.md section 8) and the ones a driver may use next are drawn into a
 // small surface at the start of the video RAM and compared with the pixels they must give. The test plays
-// the driver through the registers of the 16 MB aperture, as the extension does.
+// the driver through the registers of the 16 MB aperture, as the extension does. testCardCursor checks the
+// display card's pointer (display_card.cpp, docs/ppc/09-display-card.md section 4) the same way.
 //
 //   test_rage        prints each failed check and a count; exit status 0 when all passed
 
@@ -486,6 +487,79 @@ void testDcbz()
 
 }  // namespace
 
+// The display card's pointer: drawn over the rows by gossamerCardRow where the mode says it is, clipped at the
+// picture's edges, without marking the picture changed
+uint32_t card_vram[64 * 64];
+constexpr uint32_t CARD_REGISTERS = 0x81000000;
+constexpr uint32_t CARD_FRAME = 0x84000000;
+
+void cardReg(uint32_t offset, uint32_t value)
+{
+    cardWrite(&machine, CARD_REGISTERS + offset, 4, value);
+}
+
+void cardBar(uint32_t reg_number, uint32_t address)
+{
+    for (uint32_t i = 0; i < 4; i++) {
+        cardConfigWrite(&machine, 0, reg_number + i, (uint8_t)(address >> (i * 8)));
+    }
+}
+
+void testCardCursor()
+{
+    static uint8_t card_rom[16];
+    CHECK(gossamerAttachCard(&machine, 0, (uint8_t*)card_vram, sizeof(card_vram), card_rom, sizeof(card_rom)));
+    gossamerCardAddMode(&machine, 0, 64, 64, CARD_DEPTH_32);
+    cardBar(0x10, CARD_FRAME);
+    cardBar(0x14, CARD_REGISTERS);
+    cardReg(0x20, 64);
+    cardReg(0x24, 64);
+    cardReg(0x28, 32);
+    cardReg(0x30, 1);
+    for (int i = 0; i < 64 * 64; i++) {
+        card_vram[i] = __builtin_bswap32(0x00112233);   // x R G B in memory
+    }
+    uint32_t value = 0;
+    CHECK(cardRead(&machine, CARD_REGISTERS + 0x04, 4, &value) && value == 2);
+    gossamerCardChanged(&machine, 0);
+    const uint32_t moves = machine.cards[0].cursor_moves;
+    // A 2 x 2 pointer: a colour and an inverting pixel above, nothing and the colour below
+    cardReg(0x6C, 2 | (2 << 16));
+    cardReg(0x400, 0x00FEFFFF);
+    cardReg(0x420, 0xFF00FFFF);
+    cardReg(0x70, 0);
+    cardReg(0x74, 0x00ABCDEF);
+    cardReg(0x60, 10);
+    cardReg(0x64, 5);
+    cardReg(0x68, 1);
+    CHECK(!gossamerCardChanged(&machine, 0));
+    CHECK(machine.cards[0].cursor_moves != moves);
+    DisplayMode mode;
+    uint32_t row[64];
+    CHECK(gossamerCardMode(&machine, 0, &mode) && mode.card_cursor && mode.cursor_x == 10 && mode.cursor_y == 5);
+    gossamerCardRow(&machine, 0, &mode, 5, row);
+    CHECK(row[9] == 0x112233 && row[10] == 0xABCDEF && row[11] == 0xEEDDCC && row[12] == 0x112233);
+    gossamerCardRow(&machine, 0, &mode, 6, row);
+    CHECK(row[10] == 0x112233 && row[11] == 0xABCDEF);
+    gossamerCardRow(&machine, 0, &mode, 7, row);
+    CHECK(row[10] == 0x112233 && row[11] == 0x112233);
+    // Half off the left edge, then the right
+    cardReg(0x60, (uint32_t)-1);
+    CHECK(cardRead(&machine, CARD_REGISTERS + 0x60, 4, &value) && value == 0xFFFFFFFF);
+    CHECK(gossamerCardMode(&machine, 0, &mode));
+    gossamerCardRow(&machine, 0, &mode, 5, row);
+    CHECK(row[0] == 0xEEDDCC && row[1] == 0x112233);
+    cardReg(0x60, 63);
+    CHECK(gossamerCardMode(&machine, 0, &mode));
+    gossamerCardRow(&machine, 0, &mode, 5, row);
+    CHECK(row[62] == 0x112233 && row[63] == 0xABCDEF);
+    // Hidden: the picture alone
+    cardReg(0x68, 0);
+    CHECK(gossamerCardMode(&machine, 0, &mode) && !mode.card_cursor);
+    gossamerCardRow(&machine, 0, &mode, 5, row);
+    CHECK(row[63] == 0x112233);
+}
+
 int main()
 {
     ram = (uint8_t*)calloc(1, RAM_SIZE);
@@ -511,6 +585,7 @@ int main()
     testCompare();
     testLine();
     testDcbz();
+    testCardCursor();
     printf("rage: %d of %d checks passed\n", checks - failures, checks);
     return failures == 0 ? 0 : 1;
 }

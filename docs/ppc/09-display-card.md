@@ -70,3 +70,60 @@ A1; Mac OS's enabler then sets Heathrow's lines 24 and 23), and the card raises 
 second into the start Mac OS sends `cscSetInterrupt` with `csMode` $FF (off) and never turns it back on, and the
 driver had obeyed it. The driver now keeps calling the VBL service whatever `cscSetInterrupt` says; with that the
 pointer follows the mouse (MTemp went from 15,15 to 215,361 in the harness), with one card and with two.
+
+## 4. A pointer drawn by the card (7 December 2026)
+
+**Why.** The owner's Pi 3 in the SE, with the translator, ran Mac OS 9.2.2 at the full rate (`08-speed.md`
+section 17), yet the pointer on HDMI moved in jerks. The card had no hardware cursor, so Mac OS drew the pointer
+into the frame buffer itself: every move changed rows, and every change made the Pi convert the whole picture
+again. At 2560 x 1440 that is about 225 turns of the service loop, under 5 pictures a second.
+
+**The card.** Version 2 of the registers adds a pointer of up to 32 x 32 pixels, a byte each: values 0 to 253
+index the pointer's own 254 colours, 254 inverts the picture under it, 255 leaves it alone.
+
+| Register | What |
+|---|---|
+| `0x60`, `0x64` | X and Y of the image's top left corner, signed (it may be partly off the picture) |
+| `0x68` | visible |
+| `0x6C` | width in bits 0-15, height in 16-31 |
+| `0x70`, `0x74` | colour index, then 00RRGGBB words, the index moving on by one |
+| `0x400` to `0x7FF` | the image, 32 rows of 32 bytes, four pixels to a word, the leftmost in the high byte |
+
+Writing them sets no "picture changed" flag; `DisplayCard::cursor_moves` counts them instead. `gossamerCardMode`
+copies the place into the `DisplayMode` (`card_cursor`, `cursor_x` ...), and `gossamerCardRow` draws the pointer
+over each row where that mode says it is. So a host that takes the mode at the start of a picture draws the whole
+picture with one place for the pointer, and every host (the Pi's HDMI, the SE's screen, the native application,
+screenshots) shows it without knowing about it.
+
+**The driver** (`mac/display_card/driver.c`), from Apple's *Designing PCI Cards and Drivers for Power Macintosh
+Computers* (SetHardwareCursor and DrawHardwareCursor, control 22 and 23; SupportsHardwareCursor and
+GetHardwareCursorDrawState, status 22 and 23; VSLPrepareCursorForHardwareCursor):
+
+- It says it supports a hardware cursor when the card's version is 2 or more.
+- SetHardwareCursor hands Mac OS's cursor to `VSLPrepareCursorForHardwareCursor` with a descriptor of 32 x 32,
+  8 bits, 254 colours whose pixel values are their indexes, and the transparent and inverting encodings 255 and
+  254. The image comes back in rows of `cursorWidth` bytes (Apple: "row bytes will equal cursorWidth times the
+  pixel depth"); the driver copies them into the card's 32-byte rows and the colour table into the card's colours.
+  A cursor it cannot take (too big, too many colours) makes it answer `controlErr`, and Mac OS draws that one itself.
+  The place and visibility stay as they were.
+- DrawHardwareCursor sets the place and visibility. Apple: "The client will have already accounted for the
+  cursor's hot spot, so the csCursorX and csCursorY values are the x and y coordinates of the upper left corner of
+  the cursor image", signed. It answers `controlErr` when the last SetHardwareCursor failed.
+- After a mode change the pointer is hidden and the set state kept, as Apple asks.
+- `VSLPrepareCursorForHardwareCursor` is a new import from VideoServicesLib (`glue.S`, `build.sh`). The loop that
+  fills the colour encodings takes the table's address through a register: as a loop pointer gcc made it absolute,
+  which PEF cannot relocate.
+
+**The Pi** (`psmac_ppc_display.cpp`). When the picture has not changed but `cursor_moves` has, the service core
+converts only the rows the pointer left and the rows it is on now, at most 60 times a second: 64 rows at most
+instead of the whole picture. A change to the picture still converts the whole picture, at most 30 times a
+second, with the pointer drawn where it was at the start. The heartbeat's display line counts both
+("frames converted", "pointer moves"). With two cards the SE's card's pointer makes the SE's small picture
+again. The SE's `pan` window follows the card's pointer as it followed the ATI's.
+
+**Tested** (7 December 2026): `tools/ppchost/test_rage.cpp` `testCardCursor` (15 checks): a pointer with a colour,
+an inverting and a clear pixel drawn where the mode says, clipped at the left and right edges, hidden when not
+visible, the register writes not marking the picture changed. The driver builds and the card ROM is made again
+with the same compiler that reproduces the committed one byte for byte. Not tried yet: Mac OS calling the driver
+(no G3 ROM here); that is for the native application and the Pi. If Mac OS does not take the hardware cursor, it
+draws the pointer itself as before.

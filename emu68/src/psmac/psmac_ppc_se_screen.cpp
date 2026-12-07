@@ -258,6 +258,14 @@ void chooseView(const Gossamer* machine, const DisplayMode* mode)
     if (screen_mode == SCREEN_CROP) {
         view_x = 0;
         view_y = 0;
+    } else if (mode->card_cursor) {
+        // The display card's pointer, where the mode says it is (docs/ppc/09-display-card.md section 4)
+        const uint32_t x = mode->cursor_x > 0 ? (uint32_t)mode->cursor_x : 0;
+        const uint32_t y = mode->cursor_y > 0 ? (uint32_t)mode->cursor_y : 0;
+        view_x = follow(view_x, SE_WIDTH, mode->width, x > POINTER_MARGIN ? x - POINTER_MARGIN : 0,
+                        x + mode->cursor_width + POINTER_MARGIN);
+        view_y = follow(view_y, SE_HEIGHT, mode->height, y > POINTER_MARGIN ? y - POINTER_MARGIN : 0,
+                        y + mode->cursor_height + POINTER_MARGIN);
     } else if (mode->cursor_visible) {
         // The chip's cursor position register: horizontal in bits 0-10, vertical in bits 16-26
         const uint32_t position = machine->rage.regs[0x06C >> 2];

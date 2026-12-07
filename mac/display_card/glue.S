@@ -75,6 +75,7 @@ callTVector:
     import SetInterruptTimer
     import VSLNewInterruptService
     import VSLDoInterruptService
+    import VSLPrepareCursorForHardwareCursor
 
 /* The data section: the transition vector Mac OS calls, and the slots elf2pef.py fills with the imports */
     .section .sdata
@@ -100,7 +101,8 @@ imp_RegistryPropertyGetSize:
     .globl imp_RegistryPropertyGet
 imp_RegistryPropertyGet:
     .long   0
-    .irp n, GetInterruptFunctions, InstallInterruptFunctions, UpTime, DurationToAbsolute, SetInterruptTimer, VSLNewInterruptService, VSLDoInterruptService
+    .irp n, GetInterruptFunctions, InstallInterruptFunctions, UpTime, DurationToAbsolute, SetInterruptTimer, VSLNewInterruptService, VSLDoInterruptService, \
+        VSLPrepareCursorForHardwareCursor
     .globl imp_\n
 imp_\n:
     .long   0
