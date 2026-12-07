@@ -601,7 +601,7 @@ INPUT_MORE on channel 7 stays active with nothing written back until a FLUSH wri
 and an OUTPUT_LAST of 8 bytes and a STOP on channel 6 complete and stop. Before the change two of its checks
 failed.
 
-Not established: the disc is not here, so whether 9.2.2 now gets past this point is for the tester's next start
-to say, and the stall report now dumps the caller's loop and the routine at CTR (`05-kernel.md` section 17) in
-case it waits for something else. The 9.2.1 start, which now runs programs on these channels where before they
-sat idle, has to be tried again too (on the Pi and in the native application).
+Established the same day: on the tester's Pi, with the kernel of commit 5f119bc, the "Mac OS 9.2.2 Unsupported
+G4s" CD image now starts (reported as booted), where before it stopped at a quarter of the bar. Still to try: the
+9.2.1 start, which now runs programs on these channels where before they sat idle (on the Pi and in the native
+application).

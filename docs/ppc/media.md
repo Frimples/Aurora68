@@ -18,6 +18,7 @@ its own disk drivers and starts a Beige G3 from the built-in CD-ROM drive, which
 |---|---|
 | Retail Mac OS 9.0, 9.0.4, 9.1 or 9.2.1 | Yes. Apple's compatibility table (article 25114) lists the Power Macintosh G3 under every version from 8.0 to 9.2.2 without a footnote |
 | Mac OS 9.2.2 | There was no retail disc of it that could be confirmed. Apple released 9.2.2 as an update that needs 9.2.1 (December 2001), and on the discs that came with later Macs. So: install 9.2.1, then run the "Mac OS 9.2.2 Update" |
+| "Mac OS 9.2.2 Unsupported G4s" images that circulate | A disc compiled by others, not Apple's. A tester's starts on the Pi since the serial DMA channels were mended (`03-disk.md` section 13, 7 December 2026) |
 | A restore or install disc that came with another Mac (an eMac, an iMac G4, a later Power Mac G4) | Not the one to bring. Such discs are made for their machine; whether one would start or install on a Beige G3 could not be confirmed either way |
 | "Mac OS 9.2.2 Universal" images that circulate | Said by those who host them to suit a beige G3; whether Apple made such a disc or someone compiled it could not be confirmed. Worth a try if nothing else is at hand |
 
