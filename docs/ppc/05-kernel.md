@@ -540,3 +540,24 @@ then on the SoC's 1 MHz system timer scaled to the generic counter's rate, so th
 CNTFRQ. The 68k paths (the PiStorm bus, `psmac_bus.c`, the boot marks) still read the generic counter. The
 heartbeat's `clock:` line still reads the generic counter itself, to show whether it keeps starting again.
 The mouse that stopped after eleven movements on the Pi (USB polls wait on the clock) should be this.
+
+## 17. A start that stops in a loop: the heartbeat's `stalled:` lines (7 December 2026)
+
+A tester's Pi 3A+ in an SE (`mac.board=se`, the one-card display, the interpreter) started a "Mac OS 9.2.2
+Unsupported G4s" CD image to about a quarter of the "Starting Up" bar and stopped there. The log showed 23 324
+blocks read and then none, no picture changing, the processor running at full speed with PC 00990868 and LR
+0098EAC8 at two heartbeats in a row (code loaded into RAM, user mode, interrupts on), no "no device at" line, and
+nothing else wrong. A PC and an LR say that it loops; they do not say what it waits for, and the disc and the ROM
+are not here to run in the harness. (The retail 9.2.1 CD, `07-macos9.md`, reaches the Finder; this disc was never
+tried.)
+
+So the heartbeat now says more when the processor is within 64 bytes of the same PC with the same LR as five
+seconds before, the instruction count has moved, and the machine was asleep less than half the time (Mac OS 9's
+idle task waits at one address with MSR[POW], and is not reported): CTR, CR, XER, SRR0 and SRR1, the 32 general
+registers, the 16 words of code around the PC and 4 around the LR, and for each D-form load in that code (lwz,
+lbz, lhz, lha and their update forms) the address it reads, its physical address and the word there, or that it
+is a device or not mapped. It is said at once and then once a minute while the loop lasts. The guest's memory is
+read through `mmuProbe` (the translation as the processor would make it, without setting reference or change
+bits) from core 2 while core 0 runs on: a snapshot. Tried in QEMU on a stand-in ROM whose reset code loops over
+two loads from RAM and one from Heathrow's address: the report named the three loads, the RAM words and "a
+device, not memory".

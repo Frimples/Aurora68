@@ -30,6 +30,10 @@
 
 namespace Emu68::PPC {
 
+// From emu68/ppc/memory.hpp, which cannot be included beside support.h
+bool mmuProbe(Cpu* cpu, uint32_t effective_address, AccessKind kind, uint32_t* physical_address);
+uint8_t* mmuHostPointer(Cpu* cpu, uint32_t physical_address, bool for_write);
+
 namespace {
 
 constexpr uint32_t NOMINAL_IPS = 67;                // instructions a microsecond: the machine's own speed
@@ -658,6 +662,89 @@ void clockReport(uint64_t clock, uint32_t jumps)
     last_jumps = jumps;
 }
 
+// One word of the guest's memory at an effective address, translated as the processor would now (no
+// reference or change bits set); false when it is not mapped or not memory
+bool peekWord(Cpu* cpu, uint32_t address, AccessKind kind, uint32_t* value, uint32_t* physical)
+{
+    if (!mmuProbe(cpu, address, kind, physical)) {
+        return false;
+    }
+    const uint8_t* host = mmuHostPointer(cpu, *physical, false);
+    if (host == nullptr) {
+        return false;
+    }
+    *value = ((uint32_t)host[0] << 24) | ((uint32_t)host[1] << 16) | ((uint32_t)host[2] << 8) | host[3];
+    return true;
+}
+
+// The processor within 64 bytes of the same PC, with the same LR, at two heartbeats in a row: a loop that calls nothing. Its registers, the
+// code around the PC and the LR, and what the loads near the PC read, so that a log from someone else's Pi
+// says what the guest waits for (docs/ppc/05-kernel.md section 17). A snapshot taken while core 0 runs on.
+void stallReport(Cpu* cpu, uint32_t pc, uint32_t lr)
+{
+    kprintf("[PPC]   stalled: the PC and LR are about where they were 5 s ago; CTR %08x CR %08x XER %08x SRR0 %08x "
+            "SRR1 %08x\n", cpu->ctr, cpu->cr, cpu->xer, cpu->spr[26], cpu->spr[27]);
+    for (int row = 0; row < 4; row++) {
+        const uint32_t* r = &cpu->gpr[row * 8];
+        kprintf("[PPC]   r%u-r%u: %08x %08x %08x %08x %08x %08x %08x %08x\n", row * 8, row * 8 + 7, r[0], r[1],
+                r[2], r[3], r[4], r[5], r[6], r[7]);
+    }
+    constexpr int CODE_BEFORE = 8;
+    constexpr int CODE_AFTER = 8;
+    uint32_t code[CODE_BEFORE + CODE_AFTER];
+    bool known[CODE_BEFORE + CODE_AFTER];
+    const uint32_t first = pc - CODE_BEFORE * 4;
+    for (int i = 0; i < CODE_BEFORE + CODE_AFTER; i++) {
+        uint32_t physical = 0;
+        known[i] = peekWord(cpu, first + (uint32_t)i * 4, ACCESS_EXECUTE, &code[i], &physical);
+    }
+    for (int half = 0; half < 2; half++) {
+        char text[CODE_BEFORE * 9 + 1];
+        int length = 0;
+        for (int i = half * CODE_BEFORE; i < (half + 1) * CODE_BEFORE; i++) {
+            for (int nibble = 7; nibble >= 0; nibble--) {
+                text[length++] = known[i] ? "0123456789abcdef"[(code[i] >> (nibble * 4)) & 15] : '-';
+            }
+            text[length++] = ' ';
+        }
+        text[length - 1] = 0;
+        kprintf("[PPC]   code at %08x: %s\n", first + (uint32_t)half * CODE_BEFORE * 4, text);
+    }
+    uint32_t caller[4];
+    bool caller_known[4];
+    for (int i = 0; i < 4; i++) {
+        uint32_t physical = 0;
+        caller_known[i] = peekWord(cpu, lr - 8 + (uint32_t)i * 4, ACCESS_EXECUTE, &caller[i], &physical);
+    }
+    kprintf("[PPC]   code at the LR - 8 (%08x): %08x%s %08x%s %08x%s %08x%s\n", lr - 8, caller[0],
+            caller_known[0] ? "" : "?", caller[1], caller_known[1] ? "" : "?", caller[2], caller_known[2] ? "" : "?",
+            caller[3], caller_known[3] ? "" : "?");
+    // The D-form loads in that code (lwz, lwzu, lbz, lbzu, lhz, lhzu, lha, lhau): where each reads and what is there
+    int loads = 0;
+    for (int i = 0; i < CODE_BEFORE + CODE_AFTER && loads < 6; i++) {
+        const uint32_t primary = code[i] >> 26;
+        if (!known[i] || !(primary == 32 || primary == 33 || primary == 34 || primary == 35 ||
+                           (primary >= 40 && primary <= 43))) {
+            continue;
+        }
+        loads++;
+        const uint32_t base_register = (code[i] >> 16) & 31;
+        const uint32_t base = (base_register == 0 && (primary & 1) == 0) ? 0 : cpu->gpr[base_register];
+        const uint32_t address = base + (uint32_t)(int32_t)(int16_t)(code[i] & 0xFFFF);
+        uint32_t physical = 0;
+        uint32_t value = 0;
+        if (peekWord(cpu, address & ~3u, ACCESS_READ, &value, &physical)) {
+            kprintf("[PPC]   the load at %08x reads %08x (physical %08x): the word there is %08x\n",
+                    first + (uint32_t)i * 4, address, physical, value);
+        } else if (mmuProbe(cpu, address, ACCESS_READ, &physical)) {
+            kprintf("[PPC]   the load at %08x reads %08x (physical %08x): a device, not memory\n",
+                    first + (uint32_t)i * 4, address, physical);
+        } else {
+            kprintf("[PPC]   the load at %08x reads %08x: not mapped now\n", first + (uint32_t)i * 4, address);
+        }
+    }
+}
+
 }  // namespace
 
 Gossamer* runningMachine()
@@ -783,6 +870,22 @@ void psmac_ppc_core2(void)
                 (uint32_t)(jit.block_entries / 1000));
         jitReportWrites(&machine->cpu);
     }
+    static uint32_t last_pc;
+    static uint32_t last_lr;
+    static uint32_t stalled_beats;
+    // Not while it mostly sleeps: Mac OS 9's idle task waits at one address with MSR[POW] (docs/ppc/07-macos9.md)
+    const bool busy = (idle - last_idle) * 2 < frequency * HEARTBEAT_SECONDS;
+    const uint32_t pc_now = cpu->pc;
+    const bool near = pc_now - last_pc + 64 < 128;      // a loop is caught at any of its instructions
+    if (near && cpu->lr == last_lr && count != last_count && busy && pace.stopped == 0) {
+        if ((stalled_beats++ % 12) == 0) {
+            stallReport(&machine->cpu, pc_now, last_lr);      // at once, then once a minute while it lasts
+        }
+    } else {
+        stalled_beats = 0;
+    }
+    last_pc = pc_now;
+    last_lr = cpu->lr;
     clockReport(now, pace.clock_jumps);
     displayReport();
     seReport(machine);
