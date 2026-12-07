@@ -607,3 +607,28 @@ Boot benchmark: 4.95 s (5.2 before), blocks of 10.7 instructions on average (7.4
 Checks: `test_cpu -jit` integer 5620 of 5620, floating point the 22 known; `-jit-check`, 104 million blocks,
 no divergence; the desktop the same. Condition-register fields computed only when read (section 8, step 1)
 come next on top of this: longer blocks are what give them fields to leave out.
+
+## 17. The first real Pi: a Pi 3 in an SE (7 December 2026)
+
+The owner's Pi 3 in the SE (`mac.board=se mac.cpu=ppc mac.jit=on`, the kernel of commit 5f119bc, both display
+cards: the SE's screen and HDMI at 2560 x 1440 in thousands of colours) ran Mac OS 9.2.2 from a hard disk image.
+Its saved log (60 heartbeats, about five minutes, the processor mostly idle at the Finder) shows:
+
+- **The machine at its full rate.** 66 960 to 67 040 thousand instructions a second at every heartbeat, the G3/233
+  the pacing aims at, with the core asleep about half of each second (46 to 51 %). On the interpreter the same Pi
+  ran at about 17 million a second, awake all the time (`03-disk.md` section 13's tester's log). So the
+  translator gives at least four times the interpreter's speed here, and the cap, not the Pi, sets the rate.
+- **The code memory.** 617 000 blocks translated, 57 MB of the 64 MB in use, 6 flushes; about 460 thousand
+  instructions a second still through the interpreter and 53 thousand dispatches. No `jit` complaint and no
+  stall in Mac OS's own code.
+- **A false stall.** The heartbeat's `stalled:` lines appeared in Mac OS 9's idle loop (`mtmsr` with MSR[POW],
+  `isync`, `b .` at 001F3DF4, translation off): with the translator the core is ahead and is asleep only about
+  half the time, so the "mostly asleep" test (`05-kernel.md` section 17) no longer kept the idle task out. The
+  report now also leaves out a processor whose MSR has POW set.
+
+The pointer moved in jerks. That is the HDMI picture, not the processor: the display reported 21 to 24 frames
+converted a heartbeat, under 5 a second. The display card has no hardware cursor, so each move of the pointer
+is a change to the frame buffer, and the service loop converts 16 384 pixels a turn (about one turn a
+millisecond beside the USB polls), so a 2560 x 1440 frame takes about 225 turns. 1024 x 768 takes 48 and
+1280 x 720 56, near the 30 frames a second cap. Open: skip the rows of the frame buffer that did not change
+(a copy of the last frame's rows compared before converting), and a hardware cursor for the card.

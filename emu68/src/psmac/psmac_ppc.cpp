@@ -887,8 +887,9 @@ void psmac_ppc_core2(void)
     static uint32_t last_pc;
     static uint32_t last_lr;
     static uint32_t stalled_beats;
-    // Not while it mostly sleeps: Mac OS 9's idle task waits at one address with MSR[POW] (docs/ppc/07-macos9.md)
-    const bool busy = (idle - last_idle) * 2 < frequency * HEARTBEAT_SECONDS;
+    // Not while it mostly sleeps, nor in Mac OS 9's idle task, which waits at one address with MSR[POW]
+    // (docs/ppc/07-macos9.md): with the translator the machine is ahead and asleep only about half the time there
+    const bool busy = (idle - last_idle) * 2 < frequency * HEARTBEAT_SECONDS && (cpu->msr & MSR_POW) == 0;
     const uint32_t pc_now = cpu->pc;
     const bool near = pc_now - last_pc + 64 < 128;      // a loop is caught at any of its instructions
     if (near && cpu->lr == last_lr && count != last_count && busy && pace.stopped == 0) {
