@@ -571,3 +571,37 @@ integer 5620 of 5620, floating point 22 failed of 2054, as before; the kernel ch
    a CD image as disk 2, and call `gossamerDiskChanged(machine, 2)` when the image is changed.
 4. **The driver in Drive Setup** (section 10).
 5. **Raw and multi-track images** (section 8).
+
+## 13. The serial ports' DMA channels, and Mac OS 9.2.2 (7 December 2026)
+
+A tester's "Mac OS 9.2.2 Unsupported G4s" CD image stopped at about a quarter of the "Starting Up" bar on the Pi
+(the retail 9.2.1 CD starts on the same Pi). The heartbeat's `stalled:` lines (`05-kernel.md` section 17) showed
+the loop: the processor kept calling a routine at 00990860 that is `li r0,0; sync; stwbrx r4,r3,r0; eieio; blr`,
+a store to a DBDMA channel's control register, with r3 = F3008700, channel 7 (the receive channel of the serial
+port B), and r4 = 20002000, which sets FLUSH. Disk reads had stopped at 23 324 blocks. A driver that flushes a
+receive channel over and over and goes on only when something changes is waiting for what a FLUSH does on
+Heathrow: the input command in hand has its residual count and status written back into its descriptor, whether
+or not any byte has come.
+
+Our channels 4 to 7 had no device behind them. Their registers were kept, but a status read showed nothing of
+what the driver had set (RUN read back as 0), a program never became active, and a FLUSH wrote nothing back,
+because only a command that had moved bytes was written back. So the driver's flush never "finished".
+
+Now (`emu68/src/ppcsys/dbdma.cpp`) the four serial channels behave as Heathrow's do with nothing on the ports:
+
+- They count as having a device, so RUN, ACTIVE and the rest read back, and their programs run.
+- Output commands complete at once: what is sent goes nowhere (residual 0, status written back, the interrupt
+  if the descriptor asks for one, at Heathrow's numbers 4 to 7).
+- Input commands wait: nothing arrives, the channel stays ACTIVE and nothing is written back.
+- A FLUSH writes the waiting input command's count (the residual, all of it unused) and the channel's status
+  back into its descriptor, as when some bytes had come.
+
+`tools/ppchost/test_disk.cpp` `testIdleChannel` checks this: FLUSH and WAKE clear themselves, RUN is kept, an
+INPUT_MORE on channel 7 stays active with nothing written back until a FLUSH writes residual 16 and RUN|ACTIVE,
+and an OUTPUT_LAST of 8 bytes and a STOP on channel 6 complete and stop. Before the change two of its checks
+failed.
+
+Not established: the disc is not here, so whether 9.2.2 now gets past this point is for the tester's next start
+to say, and the stall report now dumps the caller's loop and the routine at CTR (`05-kernel.md` section 17) in
+case it waits for something else. The 9.2.1 start, which now runs programs on these channels where before they
+sat idle, has to be tried again too (on the Pi and in the native application).

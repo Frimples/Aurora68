@@ -677,6 +677,26 @@ bool peekWord(Cpu* cpu, uint32_t address, AccessKind kind, uint32_t* value, uint
     return true;
 }
 
+// `words` words of code from `first`, eight to a line; a word that cannot be read now shows as dashes
+void codeRows(Cpu* cpu, const char* what, uint32_t first, int words)
+{
+    for (int row = 0; row < words; row += 8) {
+        char text[8 * 9 + 1];
+        int length = 0;
+        for (int i = row; i < row + 8 && i < words; i++) {
+            uint32_t word = 0;
+            uint32_t physical = 0;
+            const bool known = peekWord(cpu, first + (uint32_t)i * 4, ACCESS_EXECUTE, &word, &physical);
+            for (int nibble = 7; nibble >= 0; nibble--) {
+                text[length++] = known ? "0123456789abcdef"[(word >> (nibble * 4)) & 15] : '-';
+            }
+            text[length++] = ' ';
+        }
+        text[length - 1] = 0;
+        kprintf("[PPC]   code %s %08x: %s\n", what, first + (uint32_t)row * 4, text);
+    }
+}
+
 // The processor within 64 bytes of the same PC, with the same LR, at two heartbeats in a row: a loop that calls nothing. Its registers, the
 // code around the PC and the LR, and what the loads near the PC read, so that a log from someone else's Pi
 // says what the guest waits for (docs/ppc/05-kernel.md section 17). A snapshot taken while core 0 runs on.
@@ -710,15 +730,9 @@ void stallReport(Cpu* cpu, uint32_t pc, uint32_t lr)
         text[length - 1] = 0;
         kprintf("[PPC]   code at %08x: %s\n", first + (uint32_t)half * CODE_BEFORE * 4, text);
     }
-    uint32_t caller[4];
-    bool caller_known[4];
-    for (int i = 0; i < 4; i++) {
-        uint32_t physical = 0;
-        caller_known[i] = peekWord(cpu, lr - 8 + (uint32_t)i * 4, ACCESS_EXECUTE, &caller[i], &physical);
-    }
-    kprintf("[PPC]   code at the LR - 8 (%08x): %08x%s %08x%s %08x%s %08x%s\n", lr - 8, caller[0],
-            caller_known[0] ? "" : "?", caller[1], caller_known[1] ? "" : "?", caller[2], caller_known[2] ? "" : "?",
-            caller[3], caller_known[3] ? "" : "?");
+    // The caller's loop is usually just before the LR, and a routine called through CTR at its start
+    codeRows(cpu, "before the LR, at", lr - 96, 32);
+    codeRows(cpu, "at the CTR,", cpu->ctr & ~3u, 16);
     // The D-form loads in that code (lwz, lwzu, lbz, lbzu, lhz, lhzu, lha, lhau): where each reads and what is there
     int loads = 0;
     for (int i = 0; i < CODE_BEFORE + CODE_AFTER && loads < 6; i++) {

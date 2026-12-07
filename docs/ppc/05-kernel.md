@@ -561,3 +561,8 @@ read through `mmuProbe` (the translation as the processor would make it, without
 bits) from core 2 while core 0 runs on: a snapshot. Tried in QEMU on a stand-in ROM whose reset code loops over
 two loads from RAM and one from Heathrow's address: the report named the three loads, the RAM words and "a
 device, not memory".
+
+The tester's next log showed that 4 words at the LR were too few: the loop was the caller's, just before the LR,
+and the routine it called through CTR was not shown at all. The report now prints 32 words around
+the LR (24 before it and 8 from it) and 16 at the CTR, eight to a line, with dashes for a word that cannot be read. What that
+log showed, a serial driver flushing a DBDMA channel and waiting, is in `03-disk.md` section 13.

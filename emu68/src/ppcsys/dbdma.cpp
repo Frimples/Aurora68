@@ -9,8 +9,11 @@
 // Heathrow's descriptor-based DMA channels, 256 bytes of little-endian registers each. A channel runs
 // a program of 16-byte command descriptors that the driver has put in memory: each names a stretch of
 // memory to fill from the device or to send to it, and may interrupt, branch or wait depending on the
-// channel's status. Two channels have a device behind them here, the IDE channels' (0xB and 0xC);
-// the others keep their registers and never become active, which is what their idle cells need.
+// channel's status. The IDE channels (0xB and 0xC) and the SCSI cell's (0) have a device behind them here. The
+// serial ports' four (4 to 7) run their programs as Heathrow's do with nothing plugged in: what is sent goes
+// nowhere, nothing ever arrives, and a FLUSH writes the waiting input command's status back, which Mac OS 9.2.2's
+// serial driver waits for (docs/ppc/03-disk.md section 13). The others keep their registers and never become
+// active, which is what their idle cells need.
 // Nothing here takes time: a transfer happens as soon as both the program and the device are ready. Only an
 // IDE channel's interrupt waits, for the drive's own interrupt (interrupt() below).
 
@@ -62,6 +65,11 @@ constexpr uint32_t CMD_LOAD_QUAD = 5;
 constexpr uint32_t CMD_NOP = 6;
 constexpr uint32_t CMD_STOP = 7;
 
+// The serial ports' channels: transmit and receive for port A, then for port B. Their interrupts at Heathrow have
+// the same numbers.
+constexpr int DBDMA_SCC_FIRST = 4;
+constexpr int DBDMA_SCC_LAST = 7;
+
 constexpr uint32_t KEY_SYSTEM = 6;              // STORE_QUAD and LOAD_QUAD: system memory
 
 // A program that branches round and round without moving data is cut off after this many commands
@@ -110,6 +118,11 @@ bool condition(const DbdmaChannel* channel, uint32_t field, uint32_t select)
     }
 }
 
+bool isSerial(int number)
+{
+    return number >= DBDMA_SCC_FIRST && number <= DBDMA_SCC_LAST;
+}
+
 // The device behind a channel takes or gives up to `count` bytes; 0 when it is not ready to
 uint32_t deviceTransfer(Gossamer* machine, int number, bool to_memory, uint32_t address, uint32_t count)
 {
@@ -119,16 +132,22 @@ uint32_t deviceTransfer(Gossamer* machine, int number, bool to_memory, uint32_t 
     if (number == DBDMA_MESH) {
         return meshDmaTransfer(machine, to_memory, address, count);
     }
+    if (isSerial(number)) {
+        return to_memory ? 0 : count;           // nothing arrives; what is sent goes nowhere
+    }
     return 0;
 }
 
 bool hasDevice(int number)
 {
-    return number == DBDMA_IDE0 || number == DBDMA_IDE1 || number == DBDMA_MESH;
+    return number == DBDMA_IDE0 || number == DBDMA_IDE1 || number == DBDMA_MESH || isSerial(number);
 }
 
 int irqOf(int number)
 {
+    if (isSerial(number)) {
+        return number;
+    }
     return number == DBDMA_MESH ? IRQ_DMA_MESH : number == DBDMA_IDE1 ? IRQ_DMA_IDE1 : IRQ_DMA_IDE0;
 }
 
@@ -255,9 +274,10 @@ void controlWrite(Gossamer* machine, int number, uint32_t value)
         channel->stopped = false;
     }
     if (channel->status & STATUS_FLUSH) {
-        // What has been moved so far of the command in hand goes into its descriptor
+        // What has been moved so far of the command in hand goes into its descriptor; a serial channel's waiting
+        // input command is written back even when nothing has come, as Heathrow's is
         channel->status &= ~STATUS_FLUSH;
-        if (channel->done != 0) {
+        if (channel->done != 0 || (isSerial(number) && (statusOf(channel) & STATUS_ACTIVE))) {
             const uint32_t count = readLittle(&machine->cpu, channel->command_pointer + DESCRIPTOR_COUNT, 2);
             writeBack(machine, channel, count);
         }

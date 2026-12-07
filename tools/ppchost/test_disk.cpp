@@ -178,6 +178,47 @@ void testRegisters()
     CHECK(rd(IDE0 + 0x200, 4) == 0x12345678);
 }
 
+// A channel with no device behind it (here channel 7, serial port B's receive channel): FLUSH and WAKE are done at
+// once, as on Heathrow, and read back clear. Mac OS 9.2.2's serial driver flushes the channel and waits for FLUSH to
+// clear (docs/ppc/03-disk.md section 13).
+void testIdleChannel()
+{
+    const uint32_t channel = BASE + 0x8700;
+    auto control = [&](uint32_t value) { wr(channel, 4, __builtin_bswap32(value)); };
+    auto status = [&]() { return __builtin_bswap32(rd(channel + 4, 4)); };
+    control(0x20002000);                        // FLUSH
+    CHECK((status() & 0x2000) == 0);
+    control(0x10001000);                        // WAKE
+    CHECK((status() & 0x1000) == 0);
+    control(0x80008000);                        // RUN: kept
+    CHECK((status() & 0x8000) != 0);
+    control(0x20002000);                        // FLUSH while it runs: done at once too
+    CHECK((status() & 0xA000) == 0x8000);
+    control(0x80000000);                        // stopped
+    CHECK((status() & 0x8400) == 0);
+
+    // Receiving: the input command waits; a FLUSH writes its status back with nothing received
+    descriptor(0, 2, 0, 16, BUFFER_A);          // INPUT_MORE of 16 bytes
+    wr(channel + 12, 4, __builtin_bswap32(PROGRAM));
+    control(0x80008000);
+    CHECK((status() & 0x8400) == 0x8400);
+    CHECK(transferStatus(0) == 0xFFFF);         // nothing written back yet
+    control(0x20002000);
+    CHECK(residual(0) == 16 && (transferStatus(0) & 0x8400) == 0x8400);
+    CHECK((status() & 0x2400) == 0x0400);       // still waiting, FLUSH done
+    control(0x80000000);
+
+    // Sending, on port B's transmit channel: the bytes go, the command completes and the program stops
+    const uint32_t transmit = BASE + 0x8600;
+    descriptor(1, 1, 0, 8, BUFFER_B);           // OUTPUT_LAST of 8 bytes
+    descriptor(2, 7, 0, 0, 0);                  // STOP
+    wr(transmit + 12, 4, __builtin_bswap32(PROGRAM + 16));
+    wr(transmit, 4, __builtin_bswap32(0x80008000));
+    CHECK(residual(1) == 0 && (transferStatus(1) & 0x8000) != 0);
+    CHECK((__builtin_bswap32(rd(transmit + 4, 4)) & 0x0400) == 0);
+    wr(transmit, 4, __builtin_bswap32(0x80000000));
+}
+
 void testIdentify()
 {
     ide(6, 0xA0);
@@ -791,6 +832,7 @@ int main()
     }
     machine.heathrow.base = BASE;               // where the ROM would have put it
     testRegisters();
+    testIdleChannel();
     testIdentify();
     testPio();
     testDma();
