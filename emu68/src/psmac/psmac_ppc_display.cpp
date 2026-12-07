@@ -9,10 +9,13 @@
 // The Power Macintosh's screen on the Pi's HDMI output. The machine's display (src/ppcsys/ati_rage.cpp, or the
 // display card of our own, display_card.cpp) gives the mode the guest has set and each row as 00RRGGBB
 // pixels; a service core copies them into the VideoCore's frame buffer, made the HDMI mode's shape with the
-// guest's picture in its middle (psmac_vc_setup, as Aurora68's second display makes its own), a band of rows a
-// turn so that the USB polls beside it keep their millisecond. A frame is converted only when the machine says
-// its picture changed, and a row is written and flushed only when it differs from what the buffer holds. Until
-// the guest sets a mode HDMI shows the kernel's splash (or its log). docs/ppc/05-kernel.md, section 8.
+// guest's picture in its middle (psmac_vc_setup, as Aurora68's second display makes its own), rows for a part of a
+// millisecond a turn so that the USB polls beside it keep their time. A frame is converted only when the machine
+// says its picture changed, and a row is written and flushed only when it differs from what the buffer holds.
+// With a display card of our own the machine also says which pages of its frame buffer were written: those rows
+// (and the rows of the card's pointer) go first, up to 60 times a second, between the whole pictures, which at
+// 2560x1440 take a fifth of a second (docs/ppc/09-display-card.md section 5). Until the guest sets a mode HDMI
+// shows the kernel's splash (or its log). docs/ppc/05-kernel.md, section 8.
 
 #include <stdint.h>
 
@@ -26,13 +29,17 @@ namespace {
 
 constexpr uint32_t MAX_WIDTH = 2560;              // the display card's largest: the Dell UP2716D's own size
 constexpr uint32_t MAX_HEIGHT = 1600;
-constexpr uint32_t BAND_PIXELS = 16384;         // converted in one turn of the service loop: well under a millisecond
+constexpr uint32_t TURN_MICROSECONDS = 300;      // rows converted in one turn of the service loop, at least one
 constexpr uint32_t FRAMES_PER_SECOND = 30;
 constexpr uint32_t TICKS_PER_SECOND = 60;       // how often the run loop asks the machine whether the picture changed
-constexpr uint32_t POINTER_PASSES_PER_SECOND = 60;  // the display card's pointer: only the rows it left and is on
+constexpr uint32_t PART_PASSES_PER_SECOND = 60; // the rows written and the card's pointer's, between whole pictures
+constexpr uint32_t PAGE_COUNT = 4096;           // a display card's 16 MB of frame buffer in 4 KB pages
+constexpr uint32_t PAGE_WORDS = PAGE_COUNT / 32;
+constexpr uint32_t ROW_WORDS = MAX_HEIGHT / 32;
 
 volatile uint32_t picture_sequence;             // advanced by the core that runs the machine
 volatile uint32_t se_sequence;                  // with two display cards: the first's picture, the SE's screen
+uint32_t written_pages[PAGE_WORDS];             // pages written: the machine core sets bits, this one takes them
 uint64_t next_tick;
 uint32_t se_done;                               // the service core's: the SE's picture it last made
 uint32_t se_next_row;
@@ -54,10 +61,15 @@ uint32_t frame_sequence;                        // the sequence the frame in han
 uint32_t next_row;
 uint32_t end_row;                               // the rows in hand end before this one
 bool frame_in_hand;
-bool pointer_pass;                              // the rows in hand are a move of the card's pointer, not a new picture
 uint32_t pointer_seen;                          // the cards' pointer changes the shown rows include
-uint64_t next_pointer;
+bool part_in_hand;                              // a part pass: the rows marked in part_rows, from part_row on
+uint32_t part_rows[ROW_WORDS];
+uint32_t part_row;
+uint64_t next_part;
+uint32_t part_passes;
+uint32_t part_rows_converted;
 uint32_t pointer_moves;
+uint64_t busy_ticks;                            // counter ticks spent converting since the last report
 uint64_t next_frame;
 uint32_t pixels[MAX_WIDTH];
 uint32_t frames;
@@ -233,7 +245,14 @@ void displayTick(Gossamer* machine)
             __atomic_store_n(&se_sequence, se_sequence + 1, __ATOMIC_RELEASE);
         }
     }
-    if (gossamerDisplayChanged(machine)) {
+    uint32_t pages[PAGE_WORDS] = {};
+    bool whole = false;
+    if (gossamerDisplayDirty(machine, pages, PAGE_COUNT, &whole)) {
+        for (uint32_t i = 0; i < PAGE_WORDS; i++) {
+            if (pages[i] != 0) {
+                __atomic_fetch_or(&written_pages[i], pages[i], __ATOMIC_RELEASE);
+            }
+        }
         __atomic_store_n(&picture_sequence, picture_sequence + 1, __ATOMIC_RELEASE);
     }
 }
@@ -264,43 +283,101 @@ void seCardService(const Gossamer* machine)
     }
 }
 
-// The card's pointer moved and the picture did not: only the rows it left and the rows it is on now are
-// converted, with the new place (docs/ppc/09-display-card.md section 4). False when there is nothing to do.
-bool startPointerPass(const Gossamer* machine, uint64_t now)
+// Rows [first, end) of the picture marked for the part pass, as far as it has rows
+void markRows(uint32_t first, uint32_t end)
 {
-    if (!any_frame || now < next_pointer) {
+    end = end > shown_mode.height ? shown_mode.height : end;
+    for (uint32_t y = first; y < end; y++) {
+        part_rows[y >> 5] |= 1u << (y & 31);
+    }
+}
+
+// The rows of frame buffer page `page` in the picture shown
+void markPage(uint32_t page)
+{
+    const uint64_t start = (uint64_t)page << 12;
+    const uint64_t end = start + 4096;
+    if (shown_mode.row_bytes == 0 || end <= shown_mode.offset) {
+        return;
+    }
+    const uint64_t first = start <= shown_mode.offset ? 0 : (start - shown_mode.offset) / shown_mode.row_bytes;
+    const uint64_t last = (end - 1 - shown_mode.offset) / shown_mode.row_bytes;
+    if (first < shown_mode.height) {
+        markRows((uint32_t)first, (uint32_t)(last + 1 > shown_mode.height ? shown_mode.height : last + 1));
+    }
+}
+
+// The rows the guest wrote to and the rows the card's pointer left and is on now, converted before the rest of
+// a whole picture (docs/ppc/09-display-card.md section 5). False when there is nothing to do.
+bool startPartPass(const Gossamer* machine, uint64_t now)
+{
+    if (!any_frame || now < next_part) {
         return false;
     }
-    const uint32_t count = pointerCount(machine);
+    next_part = now + COUNTER_FREQUENCY() / PART_PASSES_PER_SECOND;
     DisplayMode mode;
-    if (count == pointer_seen || !gossamerDisplayMode(machine, &mode) || !sameMode(&mode, &shown_mode)) {
-        return false;               // nothing moved, or a new mode, which a whole picture follows
+    if (!gossamerDisplayMode(machine, &mode) || !sameMode(&mode, &shown_mode)) {
+        return false;               // a new mode, which a whole picture follows
     }
-    pointer_seen = count;
-    next_pointer = now + COUNTER_FREQUENCY() / POINTER_PASSES_PER_SECOND;
-    uint32_t old_first = 0;
-    uint32_t old_end = 0;
-    uint32_t new_first = 0;
-    uint32_t new_end = 0;
-    pointerRows(&shown_mode, &old_first, &old_end);
-    pointerRows(&mode, &new_first, &new_end);
-    shown_mode = mode;
-    if (old_first == old_end) {
-        old_first = new_first;
-        old_end = new_end;
-    } else if (new_first != new_end) {
-        old_first = new_first < old_first ? new_first : old_first;
-        old_end = new_end > old_end ? new_end : old_end;
+    memset(part_rows, 0, sizeof(part_rows));
+    const uint32_t count = pointerCount(machine);
+    if (count != pointer_seen) {
+        pointer_seen = count;
+        uint32_t first = 0;
+        uint32_t end = 0;
+        pointerRows(&shown_mode, &first, &end);
+        markRows(first, end);
+        pointerRows(&mode, &first, &end);
+        markRows(first, end);
+        pointer_moves++;
     }
-    if (old_first == old_end) {
-        return false;
+    shown_mode = mode;              // the same mode, the pointer where it is now (a whole picture in hand too)
+    for (uint32_t i = 0; i < PAGE_WORDS; i++) {
+        if (__atomic_load_n(&written_pages[i], __ATOMIC_RELAXED) == 0) {
+            continue;
+        }
+        uint32_t bits = __atomic_exchange_n(&written_pages[i], 0, __ATOMIC_ACQUIRE);
+        while (bits != 0) {
+            const uint32_t bit = (uint32_t)__builtin_ctz(bits);
+            bits &= bits - 1;
+            markPage(i * 32 + bit);
+        }
     }
-    next_row = old_first;
-    end_row = old_end;
-    pointer_pass = true;
-    frame_in_hand = true;
-    pointer_moves++;
-    return true;
+    for (uint32_t i = 0; i < ROW_WORDS; i++) {
+        if (part_rows[i] != 0) {
+            part_row = i * 32;
+            part_in_hand = true;
+            part_passes++;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Rows of the part pass until `until`; false once it is done
+bool partRows(const Gossamer* machine, uint64_t until)
+{
+    while (part_row < shown_mode.height) {
+        const uint32_t word = part_rows[part_row >> 5] >> (part_row & 31);
+        if (word == 0) {
+            part_row = (part_row | 31) + 1;
+            continue;
+        }
+        part_row += (uint32_t)__builtin_ctz(word);
+        if (part_row >= shown_mode.height) {
+            break;
+        }
+        if (convertRow(machine, &shown_mode, part_row)) {
+            rows_written++;
+        }
+        part_rows_converted++;
+        part_row++;
+        bt_pi_uart_pump();
+        if (COUNTER() >= until) {
+            return part_row < shown_mode.height;
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -313,82 +390,86 @@ void displayService(const Gossamer* machine)
     if (machine->cards[1].vram != nullptr) {
         seCardService(machine);
     }
+    const uint64_t now = COUNTER();
+    const uint64_t until = now + COUNTER_FREQUENCY() * TURN_MICROSECONDS / 1000000;
+    if (part_in_hand || startPartPass(machine, now)) {
+        part_in_hand = partRows(machine, until);
+        if (!part_in_hand && machine->cards[1].vram == nullptr) {
+            seScreenFrame(machine, &shown_mode);     // with two cards the SE's screen has its own (seCardService)
+        }
+        busy_ticks += COUNTER() - now;
+        return;
+    }
     if (!frame_in_hand) {
-        const uint64_t now = COUNTER();
         const uint32_t sequence = __atomic_load_n(&picture_sequence, __ATOMIC_ACQUIRE);
         const bool picture_due = now >= next_frame && !(any_frame && sequence == converted_sequence);
-        if (!picture_due && !startPointerPass(machine, now)) {
+        if (!picture_due) {
             return;
         }
-        if (picture_due) {
-            next_frame = now + COUNTER_FREQUENCY() / FRAMES_PER_SECOND;
-            pointer_seen = pointerCount(machine);       // before the mode: a later move is a pass of its own
-            DisplayMode mode;
-            if (!gossamerDisplayMode(machine, &mode)) {
-                converted_sequence = sequence;
-                return;                 // no mode yet (or none that can be shown): HDMI keeps what it has
-            }
-            if (mode.width > MAX_WIDTH || mode.height > MAX_HEIGHT || mode.width < 64 || mode.height < 64) {
-                if (!said_too_large) {
-                    said_too_large = true;
-                    kprintf("[PPC] display: the guest's mode %ux%u is outside what HDMI is given (up to %ux%u)\n",
-                            mode.width, mode.height, MAX_WIDTH, MAX_HEIGHT);
-                }
-                converted_sequence = sequence;
-                return;
-            }
-            if (!hdmi_asked) {
-                // As Aurora68's SE board has it: with mac.hdmi=log or mac.console=hdmi the log stays on HDMI and
-                // the picture is on the SE's screen alone
-                hdmi_asked = true;
-                hdmi_off = seScreenActive() && (optionIs("mac.hdmi", "log") || optionIs("mac.console", "hdmi"));
-                if (hdmi_off) {
-                    kprintf("[PPC] display: HDMI keeps the kernel's log (mac.hdmi=log or mac.console=hdmi); the "
-                            "picture is on the SE's screen\n");
-                }
-            }
-            if (!hdmi_off && (frame == nullptr || mode.width != frame_width || mode.height != frame_height)) {
-                if (!makeFrame(mode.width, mode.height)) {
-                    if (!seScreenActive()) {
-                        converted_sequence = sequence;
-                        return;
-                    }
-                    hdmi_off = true;        // the SE's screen still gets the picture
-                }
-            }
-            if (!sameMode(&mode, &shown_mode)) {
-                kprintf("[PPC] display: %ux%u, %u bits a pixel%s\n", mode.width, mode.height, mode.depth,
-                        mode.blanked ? ", blanked" : "");
-            }
-            shown_mode = mode;
-            frame_sequence = sequence;
-            next_row = 0;
-            end_row = mode.height;
-            pointer_pass = false;
-            frame_in_hand = true;
+        next_frame = now + COUNTER_FREQUENCY() / FRAMES_PER_SECOND;
+        pointer_seen = pointerCount(machine);       // before the mode: a later move is a pass of its own
+        DisplayMode mode;
+        if (!gossamerDisplayMode(machine, &mode)) {
+            converted_sequence = sequence;
+            return;                 // no mode yet (or none that can be shown): HDMI keeps what it has
         }
+        if (mode.width > MAX_WIDTH || mode.height > MAX_HEIGHT || mode.width < 64 || mode.height < 64) {
+            if (!said_too_large) {
+                said_too_large = true;
+                kprintf("[PPC] display: the guest's mode %ux%u is outside what HDMI is given (up to %ux%u)\n",
+                        mode.width, mode.height, MAX_WIDTH, MAX_HEIGHT);
+            }
+            converted_sequence = sequence;
+            return;
+        }
+        if (!hdmi_asked) {
+            // As Aurora68's SE board has it: with mac.hdmi=log or mac.console=hdmi the log stays on HDMI and
+            // the picture is on the SE's screen alone
+            hdmi_asked = true;
+            hdmi_off = seScreenActive() && (optionIs("mac.hdmi", "log") || optionIs("mac.console", "hdmi"));
+            if (hdmi_off) {
+                kprintf("[PPC] display: HDMI keeps the kernel's log (mac.hdmi=log or mac.console=hdmi); the "
+                        "picture is on the SE's screen\n");
+            }
+        }
+        if (!hdmi_off && (frame == nullptr || mode.width != frame_width || mode.height != frame_height)) {
+            if (!makeFrame(mode.width, mode.height)) {
+                if (!seScreenActive()) {
+                    converted_sequence = sequence;
+                    return;
+                }
+                hdmi_off = true;        // the SE's screen still gets the picture
+            }
+        }
+        if (!sameMode(&mode, &shown_mode)) {
+            kprintf("[PPC] display: %ux%u, %u bits a pixel%s\n", mode.width, mode.height, mode.depth,
+                    mode.blanked ? ", blanked" : "");
+        }
+        shown_mode = mode;
+        frame_sequence = sequence;
+        next_row = 0;
+        end_row = mode.height;
+        frame_in_hand = true;
     }
-    uint32_t rows = BAND_PIXELS / shown_mode.width;
-    if (rows == 0) {
-        rows = 1;
-    }
-    for (; rows != 0 && next_row < end_row; rows--, next_row++) {
+    while (next_row < end_row) {
         if (convertRow(machine, &shown_mode, next_row)) {
             rows_written++;
         }
+        next_row++;
+        bt_pi_uart_pump();
+        if (COUNTER() >= until) {
+            break;
+        }
     }
+    busy_ticks += COUNTER() - now;
     if (next_row >= end_row) {
         frame_in_hand = false;
         if (machine->cards[1].vram == nullptr) {
             seScreenFrame(machine, &shown_mode);     // with two cards the SE's screen has its own (seCardService)
         }
-        if (pointer_pass) {
-            pointer_pass = false;
-        } else {
-            any_frame = true;
-            converted_sequence = frame_sequence;
-            frames++;
-        }
+        any_frame = true;
+        converted_sequence = frame_sequence;
+        frames++;
     }
 }
 
@@ -435,12 +516,17 @@ void displayReport()
     if (frame == nullptr && frames == 0) {
         kprintf("[PPC]   display: the guest has set no mode yet; HDMI shows the kernel's splash or log\n");
     } else {
-        kprintf("[PPC]   display: %ux%u, %u bits, %u frames converted, %u pointer moves, %u rows written\n",
-                shown_mode.width, shown_mode.height, shown_mode.depth, frames, pointer_moves, rows_written);
+        kprintf("[PPC]   display: %ux%u, %u bits, %u frames converted, %u part passes (%u rows), %u pointer moves, "
+                "%u rows written, %u ms converting\n", shown_mode.width, shown_mode.height, shown_mode.depth,
+                frames, part_passes, part_rows_converted, pointer_moves, rows_written,
+                (uint32_t)(busy_ticks * 1000 / COUNTER_FREQUENCY()));
     }
     frames = 0;
+    part_passes = 0;
+    part_rows_converted = 0;
     pointer_moves = 0;
     rows_written = 0;
+    busy_ticks = 0;
 }
 
 }  // namespace Emu68::PPC

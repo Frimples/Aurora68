@@ -127,3 +127,37 @@ visible, the register writes not marking the picture changed. The driver builds 
 with the same compiler that reproduces the committed one byte for byte. Not tried yet: Mac OS calling the driver
 (no G3 ROM here); that is for the native application and the Pi. If Mac OS does not take the hardware cursor, it
 draws the pointer itself as before.
+
+## 5. Only the rows written, and the pointer's calls in the log (7 December 2026)
+
+**Why.** The owner's next log with section 4's kernel: still jerky, "0 pointer moves" in every display line, and
+18 to 26 whole pictures converted in each five-second heartbeat at 2560 x 1440 (8 and 16 bits): four or five
+pictures a second. Mac OS had not taken the card's pointer, so it drew its own into the frame buffer, and every
+change, the pointer's included, waited for the next whole picture.
+
+**Pages written.** The machine already finds out that the guest wrote to the frame buffer through its write TLB
+(a write entry for a page exists only after a write, and is taken out when looked at). `gossamerCardDirty` (and
+`gossamerDisplayDirty` for the shown card) now also marks which 4 KB pages had such an entry, and says *whole*
+when a register changed the picture (a mode, the palette) or a page is past what the caller keeps. The Pi's
+machine core gathers them at 60 Hz into `written_pages`; the service core turns pages into rows (`mode.offset`,
+`row_bytes`) and converts those rows, with the card pointer's old and new rows, in a *part pass*, at most 60 times
+a second and before the rest of any whole picture in hand. A pointer drawn by Mac OS touches some 16 rows where
+it was and 16 where it is: two or three turns instead of 225. Typing, menus and small redraws gain the same way.
+
+A TLB entry put out by another page before the 60 Hz look takes its page's write with it, so whole pictures go
+on as before (after any change, at most 30 a second, in whatever time the part passes leave) and put right any
+row a part pass missed within a fifth of a second. With the ATI there are no pages; nothing changes there.
+
+**Turns by time.** A turn of the service loop now converts rows for 300 microseconds (at least one row) instead
+of 16384 pixels, and takes the Bluetooth UART's bytes after each row. The display line gives "part passes (rows)"
+and "ms converting" a heartbeat, so a log shows where the service core's time went.
+
+**The driver's word.** To learn why Mac OS did not take the card's pointer, the driver writes its pointer calls
+to the card's log register (`0x54`, "card: the driver says"), the first four of each kind: `71` SupportsHardware
+Cursor asked (low bit: yes), `72` VSLPrepareCursorForHardwareCursor's result (`72PWWHH`: P prepared, the width
+and height it gave), `73` SetHardwareCursor's answer, `74` DrawHardwareCursor (`74S000V`: set, visible), `75` and
+`76` a Control or Status code the driver does not know, `77` GetHardwareCursorDrawState.
+
+**Tested** (7 December 2026): `tools/ppchost/test_rage.cpp` `testCardPages` (7 checks): the card's pages in two
+TLB modes marked and taken out, another page left alone, nothing the second time, *whole* for a page past the
+caller's and for a register's change. The kernel builds. On the Pi: the next log.

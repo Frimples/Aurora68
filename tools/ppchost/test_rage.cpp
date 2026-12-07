@@ -560,6 +560,37 @@ void testCardCursor()
     CHECK(row[63] == 0x112233);
 }
 
+// The pages of the card's frame buffer the guest wrote to, as the write TLB shows them (after testCardCursor)
+void testCardPages()
+{
+    for (int mode = 0; mode < TLB_MODES; mode++) {
+        for (int i = 0; i < TLB_SIZE; i++) {
+            machine.cpu.tlb_write_all[mode][i].tag = TLB_INVALID;
+        }
+    }
+    uint32_t pages[1] = {};
+    bool whole = true;
+    machine.cards[0].changed = false;
+    CHECK(!gossamerCardDirty(&machine, 0, pages, 32, &whole) && !whole && pages[0] == 0);
+    // Pages 1 and 3 written (in two of the modes), and a page beyond the frame buffer
+    machine.cpu.tlb_write_all[0][5] = {0x10005000, CARD_FRAME + 0x1000, 0};
+    machine.cpu.tlb_write_all[1][9] = {0x20009000, CARD_FRAME + 0x3000, 0};
+    machine.cpu.tlb_write_all[0][7] = {0x10007000, CARD_FRAME + 0x10000, 0};
+    CHECK(gossamerCardDirty(&machine, 0, pages, 32, &whole) && !whole && pages[0] == 0x0A);
+    CHECK(machine.cpu.tlb_write_all[0][5].tag == TLB_INVALID && machine.cpu.tlb_write_all[1][9].tag == TLB_INVALID);
+    CHECK(machine.cpu.tlb_write_all[0][7].tag != TLB_INVALID);         // not the card's: left alone
+    // Seen once: the next write is a new entry
+    pages[0] = 0;
+    CHECK(!gossamerCardDirty(&machine, 0, pages, 32, &whole) && pages[0] == 0);
+    // A page past what the caller keeps: the whole picture
+    machine.cpu.tlb_write_all[2][3] = {0x30003000, CARD_FRAME + 0x3000, 0};
+    CHECK(gossamerCardDirty(&machine, 0, pages, 2, &whole) && whole && pages[0] == 0);
+    // A register's change: the whole picture
+    machine.cards[0].changed = true;
+    CHECK(gossamerCardDirty(&machine, 0, pages, 32, &whole) && whole);
+    machine.cpu.tlb_write_all[0][7].tag = TLB_INVALID;
+}
+
 int main()
 {
     ram = (uint8_t*)calloc(1, RAM_SIZE);
@@ -586,6 +617,7 @@ int main()
     testLine();
     testDcbz();
     testCardCursor();
+    testCardPages();
     printf("rage: %d of %d checks passed\n", checks - failures, checks);
     return failures == 0 ? 0 : 1;
 }

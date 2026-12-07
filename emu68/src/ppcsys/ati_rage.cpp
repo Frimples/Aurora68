@@ -1572,6 +1572,16 @@ bool gossamerDisplayChanged(Gossamer* machine)
     return changed;
 }
 
+bool gossamerDisplayDirty(Gossamer* machine, uint32_t* pages, uint32_t page_count, bool* whole)
+{
+    const int card = shownCard(machine);
+    if (card >= 0) {
+        return gossamerCardDirty(machine, card, pages, page_count, whole);
+    }
+    *whole = true;
+    return gossamerDisplayChanged(machine);
+}
+
 // One row of the picture as 00RRGGBB pixels, `mode->width` of them, with the palette applied and the
 // hardware cursor drawn in
 void gossamerDisplayRow(const Gossamer* machine, const DisplayMode* mode, uint32_t y, uint32_t* pixels)

@@ -72,6 +72,7 @@ static UInt32 cursor_encodings[CURSOR_COLORS];
 static UInt8 cursor_pixels[CURSOR_SIZE * CURSOR_SIZE];
 static UInt8 cursor_table[8 + CURSOR_COLORS * 8];       /* a ColorTable of CURSOR_COLORS entries */
 static UInt32 cursor_set;           /* the last cscSetHardwareCursor worked */
+static UInt8 told[8];               /* the card's log lines of each kind so far (tell) */
 static UInt32 cursor_visible;
 static SInt32 cursor_x;
 static SInt32 cursor_y;
@@ -248,6 +249,16 @@ static void grayPage(void)
 
 /* ---- The pointer ---- */
 
+/* A line in the kernel's log ("card: the driver says"), the first four of each `kind`: the pointer's calls, so
+ * that a log shows how far Mac OS went with it. `value` is 0x7k000000 and what the call carried. */
+static void tell(UInt32 kind, UInt32 value)
+{
+    if (told[kind] < 4) {
+        told[kind]++;
+        registers[0x54 / 4] = 0x70000000 | (kind << 24) | (value & 0x00FFFFFF);
+    }
+}
+
 /* Mac OS's cursor in the card's format through VSLPrepareCursorForHardwareCursor, then into the card: its colours
  * and its rows. False when it cannot be (too big, too many colours): Mac OS then draws it itself. */
 static int setCursor(void* cursor_ref)
@@ -274,8 +285,11 @@ static int setCursor(void* cursor_ref)
     info.majorVersion = 1;
     info.colorMap = (ColorTable*)cursor_table;
     info.hardwareCursor = cursor_pixels;
-    if (!VSLPrepareCursorForHardwareCursor(cursor_ref, &descriptor, &info) || info.cursorWidth == 0 ||
-        info.cursorWidth > CURSOR_SIZE || info.cursorHeight == 0 || info.cursorHeight > CURSOR_SIZE) {
+    const UInt32 prepared = VSLPrepareCursorForHardwareCursor(cursor_ref, &descriptor, &info) != 0;
+    /* 0x72PWWHH: prepared, the width and height it gave */
+    tell(2, (prepared << 16) | ((info.cursorWidth & 0xFF) << 8) | (info.cursorHeight & 0xFF));
+    if (!prepared || info.cursorWidth == 0 || info.cursorWidth > CURSOR_SIZE || info.cursorHeight == 0 ||
+        info.cursorHeight > CURSOR_SIZE) {
         return 0;
     }
     const ColorTable* table = (const ColorTable*)cursor_table;
@@ -350,9 +364,11 @@ static OSStatus control(SInt16 code, void* param)
         case cscSetHardwareCursor:
             /* The place and the visibility stay as they are */
             cursor_set = has_cursor && setCursor(((VDSetHardwareCursorRec*)param)->csCursorRef);
+            tell(3, cursor_set);
             return cursor_set ? noErr : controlErr;
         case cscDrawHardwareCursor: {
             const VDDrawHardwareCursorRec* draw = (const VDDrawHardwareCursorRec*)param;
+            tell(4, (cursor_set << 16) | (draw->csCursorVisible != 0));
             if (!cursor_set) {
                 return controlErr;
             }
@@ -371,6 +387,7 @@ static OSStatus control(SInt16 code, void* param)
             return noErr;
         }
         default:
+            tell(5, (UInt16)code);
             return controlErr;
     }
 }
@@ -501,8 +518,10 @@ static OSStatus status(SInt16 code, void* param)
         }
         case cscSupportsHardwareCursor:
             ((VDSupportsHardwareCursorRec*)param)->csSupportsHardwareCursor = has_cursor ? 1 : 0;
+            tell(1, has_cursor);
             return noErr;
         case cscGetHardwareCursorDrawState: {
+            tell(7, cursor_set);
             VDHardwareCursorDrawStateRec* state = (VDHardwareCursorDrawStateRec*)param;
             state->csCursorX = cursor_x;
             state->csCursorY = cursor_y;
@@ -521,6 +540,7 @@ static OSStatus status(SInt16 code, void* param)
             return noErr;
         }
         default:
+            tell(6, (UInt16)code);
             return statusErr;
     }
 }

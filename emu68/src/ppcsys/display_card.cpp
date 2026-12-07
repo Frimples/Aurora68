@@ -443,19 +443,39 @@ bool cardWrite(Gossamer* machine, uint32_t address, int size, uint32_t value)
 // only after a write, and is taken out again here so that the next one is noticed
 bool gossamerCardChanged(Gossamer* machine, int index)
 {
+    bool whole = false;
+    return gossamerCardDirty(machine, index, nullptr, 0, &whole);
+}
+
+// The same, and each page written is marked in `pages` (a bit a 4 KB page from the frame buffer's start, page
+// 0 in the low bit of the first word, `page_count` pages); *whole when a register changed the picture, or a
+// page written is beyond `pages`: then the whole picture is to be made again. An entry put out of the TLB by
+// another page before this call takes its page's write with it, so a host that redraws only the pages marked
+// still redraws the whole picture now and then.
+bool gossamerCardDirty(Gossamer* machine, int index, uint32_t* pages, uint32_t page_count, bool* whole)
+{
     DisplayCard* card = &machine->cards[index];
     Cpu* cpu = &machine->cpu;
     bool changed = card->changed;
     card->changed = false;
+    *whole = changed;
     if (card->frame_base == 0) {
         return changed;
     }
     for (int mode = 0; mode < TLB_MODES; mode++) {
         TlbEntry* table = cpu->tlb_write_all[mode];
         for (int i = 0; i < TLB_SIZE; i++) {
-            if (table[i].tag != TLB_INVALID && table[i].physical_page - card->frame_base < card->vram_size) {
-                table[i].tag = TLB_INVALID;
-                changed = true;
+            const uint32_t offset = table[i].physical_page - card->frame_base;
+            if (table[i].tag == TLB_INVALID || offset >= card->vram_size) {
+                continue;
+            }
+            table[i].tag = TLB_INVALID;
+            changed = true;
+            const uint32_t page = offset >> 12;
+            if (page < page_count) {
+                pages[page >> 5] |= 1u << (page & 31);
+            } else {
+                *whole = true;
             }
         }
     }

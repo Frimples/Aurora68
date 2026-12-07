@@ -630,6 +630,9 @@ bool gossamerDisplayMode(const Gossamer* machine, DisplayMode* mode);
 const uint8_t* gossamerDisplayPalette(const Gossamer* machine);
 // True when the picture may have changed since the last call; call between runs
 bool gossamerDisplayChanged(Gossamer* machine);
+// The same, with the pages of the shown card's frame buffer written since the last call marked in `pages`
+// (gossamerCardDirty); *whole when only a new picture will do (and always for the ATI's)
+bool gossamerDisplayDirty(Gossamer* machine, uint32_t* pages, uint32_t page_count, bool* whole);
 // One row as `mode->width` pixels of 00RRGGBB, palette applied and hardware cursor drawn in
 void gossamerDisplayRow(const Gossamer* machine, const DisplayMode* mode, uint32_t y, uint32_t* pixels);
 
@@ -641,6 +644,7 @@ bool gossamerAttachCard(Gossamer* machine, int index, uint8_t* vram, uint32_t vr
 void gossamerCardAddMode(Gossamer* machine, int index, uint32_t width, uint32_t height, uint32_t depths);
 bool gossamerCardMode(const Gossamer* machine, int index, DisplayMode* mode);
 bool gossamerCardChanged(Gossamer* machine, int index);
+bool gossamerCardDirty(Gossamer* machine, int index, uint32_t* pages, uint32_t page_count, bool* whole);
 void gossamerCardRow(const Gossamer* machine, int index, const DisplayMode* mode, uint32_t y, uint32_t* pixels);
 
 // ---- Between the chip models; not for the host ----
