@@ -10,10 +10,12 @@ monitor, a USB keyboard and mouse, an SD card. No Macintosh and no PiStorm are n
 
 What has been tested: on a real Raspberry Pi 3B, Mac OS 9.2 started from a disk image on the SD
 card to the Finder, on a Pi alone (with the translator, mac.jit=on) and in a Macintosh SE (both
-screens). Before that, all of it in QEMU's Raspberry Pi 3 model and MAME's SE. Not yet tried: a Pi 3A+, Bluetooth, the SE's floppy
-and sound under Mac OS 9. The PowerPC is slower than a real G3: the interpreter (the default) by a
-lot, and the start takes minutes; the translator is several times faster but still being tuned, so
-it is off unless you add mac.jit=on (see Options).
+screens); in 0.22, Mac OS 9.2.2 installed from the "Unsupported G4s" CD and started, the translator
+at the full 67 million instructions a second, and a smooth pointer at 2560 x 1440 with USB and ADB
+mice. Before that, all of it in QEMU's Raspberry Pi 3 model and MAME's SE. Not yet tried: a Pi 3A+,
+Bluetooth, the SE's floppy and sound under Mac OS 9. The interpreter (the default) is much slower
+than a real G3 and the start takes minutes; the translator is several times faster but still being
+tuned, so it is off unless you add mac.jit=on (see Options).
 
 Setting up the SD card
 ----------------------
@@ -135,8 +137,9 @@ Options (cmdline.txt)
   mac.display=off        no display: Open Firmware on the serial port
   mac.vram=N             video RAM in MB: 1, 2, 4 (default) or 8
   mac.jit=on             run the PowerPC through the translator instead of the interpreter: several
-                         times faster; on a Pi 3B it has started Mac OS 9.2.1 from the hard disk to the
-                         desktop (still being tuned, so it is off unless you add this). It takes about
+                         times faster; on a Pi 3B it has started Mac OS 9.2.1 and 9.2.2 from the hard
+                         disk to the desktop at the full 67 million instructions a second (still being
+                         tuned, so it is off unless you add this). It takes about
                          88 MB of the Pi's memory; on a Pi 3B the Macintosh still gets 640 MB.
                          If the Macintosh misbehaves with it and not without, that is worth reporting
                          (with the serial log); mac.jit=check compares it with the interpreter as it

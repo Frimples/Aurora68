@@ -1,5 +1,51 @@
 # Aurora68 release notes
 
+## 0.22 — Mac OS 9.2.2, a smooth pointer on big HDMI screens, the SE's ADB mouse at a Mac's pace (8 December 2026)
+
+A Power Macintosh release: everything below is for `mac.cpu=ppc` except the last three items, which are for the
+68k machine. Only `kernel8.img` changes (the display card's driver is inside it); keep your `config.txt`,
+`cmdline.txt` and disk images.
+
+- **Mac OS 9.2.2 starts.** The "Mac OS 9.2.2 Unsupported G4s" CD installs and starts on the Power Macintosh, on a
+  Pi alone and in the SE (tester's and owner's Pi 3B, 7 December 2026). 9.2.2's start waited for the serial
+  ports' DMA channels to write their status back, which ours never did; they now behave as idle real channels
+  (docs/ppc/03-disk.md section 13). Kernel.
+- **A smooth picture and pointer on HDMI, even at 2560 x 1440.** A whole 2560 x 1440 picture takes the Pi about a
+  fifth of a second, so the pointer, typing and menus moved four or five times a second. The display card now
+  tells the Pi which parts of its memory Mac OS wrote, and the Pi redraws just those rows up to 60 times a second,
+  ahead of the whole picture, which still follows to keep everything right (docs/ppc/09-display-card.md
+  section 5). Confirmed with a USB mouse on the owner's Pi 3 in an SE. Kernel.
+- **The SE's ADB mouse at a Mac's pace.** With `mac.board=se mac.cpu=ppc` the SE's own ADB mouse is asked every
+  11 ms, as a Macintosh's ADB Manager does. Before, one empty answer (a mouse moved slowly has none in many polls)
+  dropped polling to every 50 ms and alternated with the keyboard's address even with no keyboard, so a slow or
+  pausing mouse was read ten times a second and fast moves lost distance. Confirmed on the owner's SE
+  (docs/ppc/06-se.md section 13). Kernel.
+- **The display card has a hardware pointer** (version 2 of its registers; docs/ppc/09-display-card.md section 4),
+  and its driver offers it to Mac OS. Mac OS 9 has not taken it up yet, so it still draws its own pointer, which
+  the item above makes smooth; the driver logs its pointer calls ("card: the driver says 71...") so a log can say
+  why. Kernel.
+- **The translator measured on a real Pi.** With `mac.jit=on` a Pi 3B in an SE runs Mac OS 9.2.2 at the full 67
+  million instructions a second, asleep half the time (docs/ppc/08-speed.md section 17). It stays off by default
+  while it is tuned. Kernel.
+- **Better logs when Mac OS 9 stops.** No more stall reports while Mac OS 9 sits in its idle task; when the
+  processor really loops, the heartbeat prints its registers, the code around the PC and LR, and what the loads
+  near the PC read. Kernel.
+
+For the 68k machine (the IIci ROM):
+
+- **MacQuake68k runs again.** A very long translated block could make one of its exit branches jump backwards into
+  itself; blocks now end before that can happen, and a branch out of reach is logged (docs/08 item 183). Kernel.
+- **`mac.framecheck=on|off`.** The checks around every C call from translated code, added for a Linux freeze, are
+  on with `mac.linux` or `mac.mmu=full` and off otherwise, which gives Mac OS its speed back (docs/08 item 184).
+  Kernel.
+- **The SE's screen no longer freezes in colour** with HDMI as the log (`mac.console=hdmi`) or `mac.hdmi=mirror`:
+  the one-screen card offers one bit only on the SE board (docs/08 item 179). Also a translator fix: the N flag of
+  a `move.b`/`move.w #imm` fused with `ext`/`extb` was clear for negative values. Kernel.
+
+Downloads: `Aurora68-0.22.zip` (the 68k Macintosh: kernel, boot files, declaration ROMs, Mac programs and the
+Aurora68 Apps disk) and `AuroraPPC-0.22.zip` (the same kernel with the Power Macintosh's `config.txt`,
+`cmdline.txt`, read-me and an empty `aurorappc-nvram.bin`). You add your own ROM and system software.
+
 ## 0.21 — a Power Macintosh: Mac OS 9 on the SE (experimental), a modern pointer, mouse and keyboard control panels (5 December 2026)
 
 - **A Power Macintosh: Mac OS 9 on the SE (experimental, `mac.cpu=ppc`).** The kernel can now present a Power
