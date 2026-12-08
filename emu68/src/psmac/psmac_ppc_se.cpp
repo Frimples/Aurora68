@@ -88,8 +88,8 @@ constexpr uint32_t ADB_STEP_IDLE = 1000;        // and while the bus is idle
 constexpr uint32_t ADB_TRANSFER_TIMEOUT = 50000;
 constexpr uint32_t ADB_RESET_SETTLE = 20000;    // after SendReset, before the first Talk
 constexpr uint32_t ADB_MIN_POLL = 8000;         // two Talks of the kernel's own are at least this far apart
-constexpr uint32_t ADB_ACTIVE_POLL = 11000;     // a device that had data is asked again this soon (a Mac's pace)
-constexpr uint32_t ADB_QUIET_POLL = 50000;      // a Talk register 0 of the other device when nothing else happened
+constexpr uint32_t ADB_POLL = 11000;            // Talk register 0 of the device that last had data: a Mac's pace
+constexpr uint32_t ADB_QUIET_POLL = 50000;      // after a transfer the transceiver did not finish
 constexpr uint32_t ADB_PROBE_PERIOD = 2000000;  // a device that did not answer at the start is asked again
 
 enum AdbPhase {
@@ -124,8 +124,7 @@ struct AdbHost {
     int probe_address;              // the start's Talk register 3 round: 1 to 15, then 16
     bool present[16];
     uint8_t handler[16];
-    bool poll_mouse_next;
-    uint8_t active;                 // the device that answered the last poll with data: asked again first
+    uint8_t current;                // the device that last answered a poll with data: asked every ADB_POLL
     bool wanted;                    // a device asked for service and has not been asked yet
     bool mouse_button;
     bool power_key;
@@ -393,7 +392,7 @@ void adbTrace(const char* what)
 }
 
 // What the next command is, once the bus is free: the start's round of Talk register 3, then Talk
-// register 0 of the device that was not the last one asked. -1: nothing to send now.
+// register 0 of the device that last had data, or of the other one after a service request. -1: nothing now.
 int adbNextCommand(bool wanted)
 {
     const uint64_t now = COUNTER();
@@ -405,8 +404,7 @@ int adbNextCommand(bool wanted)
     // the pace of a Macintosh's own polling (MAME's transceiver shows a request after every Talk nobody
     // answers, and would be asked without a pause otherwise)
     adb.wanted = adb.wanted || wanted;
-    const uint32_t gap = adb.wanted ? ADB_MIN_POLL : adb.active != 0 ? ADB_ACTIVE_POLL : ADB_QUIET_POLL;
-    if (now - adb.last_poll < ticks(gap)) {
+    if (now - adb.last_poll < ticks(adb.wanted ? ADB_MIN_POLL : ADB_POLL)) {
         return -1;
     }
     const bool asked = adb.wanted;
@@ -418,17 +416,20 @@ int adbNextCommand(bool wanted)
         return ((adb.present[ADB_KEYBOARD_ADDRESS] ? ADB_MOUSE_ADDRESS : ADB_KEYBOARD_ADDRESS) << 4) | 0x0F;
     }
     adb.last_poll = now;
-    // As a Macintosh's ADB Manager does: the device that last had data is asked again (a moving mouse every
-    // poll, not every other one); the other only when a service request says someone else has something
-    if (adb.active == ADB_MOUSE_ADDRESS && !asked) {
-        adb.poll_mouse_next = true;
-    } else if (adb.active == ADB_KEYBOARD_ADDRESS && !asked) {
-        adb.poll_mouse_next = false;
-    } else {
-        adb.poll_mouse_next = !adb.poll_mouse_next;
+    // As a Macintosh's ADB Manager does: the device that last had data is asked every 11 ms, whether it had
+    // data the last time or not (a mouse moved slowly has none in many of them); the other one only when a
+    // service request says it has something, and never when it is not there
+    if (adb.current == 0 || !adb.present[adb.current]) {
+        adb.current = adb.present[ADB_MOUSE_ADDRESS] || !adb.present[ADB_KEYBOARD_ADDRESS] ? ADB_MOUSE_ADDRESS
+                                                                                           : ADB_KEYBOARD_ADDRESS;
+    }
+    uint8_t address = adb.current;
+    const uint8_t other = address == ADB_MOUSE_ADDRESS ? ADB_KEYBOARD_ADDRESS : ADB_MOUSE_ADDRESS;
+    if (asked && adb.present[other]) {
+        address = other;
     }
     adb.purpose = PURPOSE_POLL;
-    return ((adb.poll_mouse_next ? ADB_MOUSE_ADDRESS : ADB_KEYBOARD_ADDRESS) << 4) | 0x0C;
+    return (address << 4) | 0x0C;
 }
 
 // A transfer is over: `adb.command` is the Talk the bytes answer
@@ -466,8 +467,8 @@ void adbDone()
     } else if (answered && reg == 0 && address == ADB_MOUSE_ADDRESS) {
         mouseData();
     }
-    if (talk && reg == 0 && adb.purpose == PURPOSE_POLL) {
-        adb.active = answered ? address : 0;
+    if (answered && reg == 0 && (address == ADB_KEYBOARD_ADDRESS || address == ADB_MOUSE_ADDRESS)) {
+        adb.current = address;
     }
     if (talk) {
         adb.last_talk = adb.command;
@@ -548,9 +549,6 @@ void adbStep()
             // The transceiver had a byte of its own and did not send the command: its data is read
             // instead, and the command goes out again afterwards
             counters.preempted++;
-            if (adb.purpose == PURPOSE_POLL) {
-                adb.poll_mouse_next = !adb.poll_mouse_next;
-            }
             adb.command = adb.last_talk;
             adb.purpose = PURPOSE_NONE;
         }
