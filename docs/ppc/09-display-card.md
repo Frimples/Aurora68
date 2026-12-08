@@ -160,4 +160,6 @@ and height it gave), `73` SetHardwareCursor's answer, `74` DrawHardwareCursor (`
 
 **Tested** (7 December 2026): `tools/ppchost/test_rage.cpp` `testCardPages` (7 checks): the card's pages in two
 TLB modes marked and taken out, another page left alone, nothing the second time, *whole* for a page past the
-caller's and for a register's change. The kernel builds. On the Pi: the next log.
+caller's and for a register's change. **Confirmed** on the owner's Pi 3 (8 December 2026, kernel `cff9aa8`, 2560 x
+1440): the USB mouse "works really well now". Why Mac OS does not take the card's pointer is still open: the
+driver's `71`-`77` lines in a log will say.
