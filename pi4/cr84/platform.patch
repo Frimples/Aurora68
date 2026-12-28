@@ -1,0 +1,864 @@
+diff --git a/emu68/CMakeLists.txt b/emu68/CMakeLists.txt
+index 9dfe83f..9319198 100644
+--- a/emu68/CMakeLists.txt
++++ b/emu68/CMakeLists.txt
+@@ -335,7 +335,8 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
+                     src/psmac/psmac_sane.c
+                     src/psmac/psmac_fpu.c
+                     src/psmac/psmac_fpu_math.c
+-                    src/psmac/psmac_gpio.c
++                    src/psmac/passive.c
++                    src/psmac/live.c
+                     src/psmac/psmac_board_se.c
+                     src/psmac/psmac_board_plus.c
+                     src/psmac/psmac_board_solo.c
+diff --git a/emu68/src/alice/alice_psmac_status.c b/emu68/src/alice/alice_psmac_status.c
+index bc48ecd..e403a72 100644
+--- a/emu68/src/alice/alice_psmac_status.c
++++ b/emu68/src/alice/alice_psmac_status.c
+@@ -95,6 +95,7 @@ static void read_firmware(void)
+         if (f->dead || (f->once && f->val != UNK)) continue;
+         uint32_t o[2] = { 0, 0 };
+         int e = alice_mbox_once(f->tag, f->id, 0, o);
++        if (i == FW_TEMP && (e || o[1] > 150000u)) f->val = UNK;
+         if (e == -9) return;                        /* the WiFi has the mailbox: the rest next second */
+         if (e) {
+             if (e == -5 || ++f->fails >= 3) {
+@@ -105,7 +106,7 @@ static void read_firmware(void)
+             continue;
+         }
+         f->fails = 0;
+-        f->val = o[1];
++        if (i != FW_TEMP || o[1] <= 150000u) f->val = o[1];
+     }
+ }
+ 
+@@ -201,7 +202,10 @@ void psmac_status_fill(volatile struct alice68_status *s)
+         s->throttled = sim_bits;
+         s->sensors_ms = s->uptime_ms;
+     } else if (!sensors_off) {
+-        if (s->temp_mc == UNK) s->temp_mc = fw[FW_TEMP].val;    /* a Pi 3: no AVS register, the mailbox's */
++        /* AVS code 60 would produce the observed 380.8 C.
++           Prefer the firmware sample. Reject implausible data, never clamp to the throttle limit. */
++        if (fw[FW_TEMP].val <= 150000u) s->temp_mc = fw[FW_TEMP].val;
++
+         s->temp_max_mc = fw[FW_TEMP_MAX].val;
+         if (fw[FW_ARM].val != UNK) s->arm_hz = fw[FW_ARM].val;
+         s->arm_measured_hz = fw[FW_ARM_MEAS].val;
+@@ -209,6 +213,8 @@ void psmac_status_fill(volatile struct alice68_status *s)
+         if (fw[FW_TEMP].val != UNK || fw[FW_ARM].val != UNK) s->sensors_ms = s->uptime_ms;
+     }
+ 
++    if (s->temp_mc > 150000u) s->temp_mc = UNK;
++
+     /* the video decoder card (psmac_video.h's block, in its own slot) */
+     const volatile struct a68v_block *v = psmac_videocard_block();
+     if (v) {
+diff --git a/emu68/src/psmac/psmac_board_solo.c b/emu68/src/psmac/psmac_board_solo.c
+index 3be140d..7856940 100644
+--- a/emu68/src/psmac/psmac_board_solo.c
++++ b/emu68/src/psmac/psmac_board_solo.c
+@@ -12,8 +12,8 @@
+  *   RTC     the clock / parameter RAM chip on port B bits 0-2 (MAME's macrtc.cpp is the model),
+  *           256 bytes of PRAM seeded from what the testbed's IIci left behind, the seconds counter
+  *   ADB     the transceiver state machine on port B bits 3-5 and the shift register (MAME's
+- *           macadb.cpp): no devices yet, so every Talk times out the way an empty bus does
+- *   SCC     a Z8530 register file and a transmitter at the SE's 3.672 MHz clock; no ports
++ *           macadb.cpp): physical keyboard and mouse packets queued by the service core
++ *   SCC     a Z8530 register file and a transmitter at the SE's 3.672 MHz clock, no ports
+  *   IWM     a floppy controller with no drive: every sense line reads "nothing here"
+  *   SCSI    an NCR 5380 as the initiator sees it, with the pseudo-DMA windows, and a direct-access
+  *           target behind it for each disk image: INQUIRY, READ/WRITE 6 and 10, READ CAPACITY,
+@@ -31,6 +31,7 @@
+ #include "support.h"
+ #include "tlsf.h"
+ #include "psmac.h"
++#include "liveadb.h"
+ #include "psmb.h"
+ #include "psmac_pram_default.h"
+ #include "psmac_scsidev.h"
+@@ -200,14 +201,89 @@ static struct {
+     uint32_t cmds, talks;
+ } adb;
+ 
++/* Physical identities stay fixed when the guest relocates a device. All
++   queue and transceiver accesses share the Solo chip lock. */
++#define LIVE_DEPTH 64
++struct live_device {
++    uint16_t packets[LIVE_DEPTH];
++    unsigned head, count, addr;
++};
++static struct live_device keyboard, mouse;
++static struct live_device *reply;
++static uint8_t listen_cmd;
++
++static void live_reset(void)
++{
++    keyboard.addr = 2; mouse.addr = 3;
++    keyboard.count = mouse.count = 0;
++    reply = 0; listen_cmd = 0; adb.last_talk = -1;
++}
++
++void live_input(unsigned device, unsigned packet)
++{
++    if ((device != 2 && device != 3) || packet > 0xffff) return;
++    struct live_device *dev = device == 2 ? &keyboard : &mouse;
++    lock();
++    /* Keep the newest state (especially releases), never overwrite an
++       in-flight reply or let mouse traffic displace keyboard packets. */
++    if (dev->count == LIVE_DEPTH) dev->count--;
++    dev->packets[(dev->head + dev->count) % LIVE_DEPTH] = packet;
++    dev->count++;
++    unlock();
++}
++
++static struct live_device *live_at(unsigned addr)
++{
++    return addr == keyboard.addr ? &keyboard : addr == mouse.addr ? &mouse : 0;
++}
++
+ static void adb_talk(uint8_t cmd)
+ {
+-    int addr = cmd >> 4, kind = (cmd >> 2) & 3;
++    int addr = cmd >> 4, kind = (cmd >> 2) & 3, reg = cmd & 3;
++    struct live_device *dev = live_at(addr);
+     adb.cmds++;
+-    TRACE("ADB command %02x (addr %d %s reg %d): no devices\n", cmd, addr, kind == 3 ? "talk" : kind == 2 ? "listen" : "reset/flush", cmd & 3);
+-    adb.direction = 0; adb.datasize = 0;
+-    if (kind == 3) { adb.last_talk = addr; adb.talks++; }
+-    adb.waiting_cmd = 0;
++    TRACE("ADB command %02x\n", cmd);
++    adb.direction = adb.datasize = adb.waiting_cmd = 0;
++    listen_cmd = 0; reply = 0;
++    if (!cmd) live_reset();
++    if (kind == 3) { adb.last_talk = reg ? -1 : addr; adb.talks++; }
++    if (!dev) return;
++    if ((cmd & 15) == 1) dev->count = 0;
++    if (kind == 2) { listen_cmd = cmd; adb.direction = 1; }
++    if (kind != 3) return;
++    uint16_t packet;
++    if (reg == 3) packet = 0x6001 | (addr << 8); /* standard handler */
++    else if (reg == 2 && dev == &keyboard) packet = 0xffff;
++    else if (!reg && dev->count) {
++        reply = dev;
++        packet = dev->packets[dev->head];
++    } else return;
++    adb.buffer[0] = packet >> 8; adb.buffer[1] = packet & 255;
++    adb.datasize = 2;
++}
++
++static void adb_listen(void)
++{
++    if (!listen_cmd || adb.datasize >= 2) return;
++    adb.buffer[adb.datasize++] = via.sr;
++    if (adb.datasize != 2 || (listen_cmd & 3) != 3) return;
++    unsigned addr = adb.buffer[0] & 15;
++    if (addr && !live_at(addr) && (adb.buffer[1] == 0xfe || !adb.buffer[1]))
++        live_at(listen_cmd >> 4)->addr = addr;
++}
++
++/* At idle the transceiver repeats the last Talk 0, or requests a scan
++   with PB3 low. Do not replace an outgoing command or unread SR byte. */
++static void adb_autopoll(void)
++{
++    if (adb.state != ADB_IDLE || !(via.ier & IFR_SR) || (via.ifr & IFR_SR) ||
++        (via.acr & 0x1c) != 0x0c || (!keyboard.count && !mouse.count)) return;
++    struct live_device *dev = live_at(adb.last_talk);
++    if (dev && dev->count) {
++        adb_talk((dev->addr << 4) | 12);
++        adb.irq = 0;
++    } else adb.irq = 1;
++    via.sr = 0; via.ifr |= IFR_SR;
+ }
+ static void adb_newstate(int s)
+ {
+@@ -219,11 +295,13 @@ static void adb_newstate(int s)
+         adb.pending = 1; adb.due = via_now() + us_to_ticks(800);
+         break;
+     case ADB_XFER_EVEN: case ADB_XFER_ODD:
+-        if (adb.datasize > 0 && !adb.direction) { adb.send = adb.buffer[0]; adb.datasize--; for (int i = 0; i < adb.datasize; i++) adb.buffer[i] = adb.buffer[i + 1]; }
++        if (adb.direction) adb.irq = 0;
++        else if (adb.datasize > 0) { adb.send = adb.buffer[0]; adb.datasize--; for (int i = 0; i < adb.datasize; i++) adb.buffer[i] = adb.buffer[i + 1]; }
+         else { adb.send = 0; adb.irq = 1; }          /* nothing to say: the line the ROM reads as "no response" */
+         adb.pending = 1; adb.due = via_now() + us_to_ticks(800);
+         break;
+     case ADB_IDLE:
++        reply = 0; adb.direction = adb.datasize = 0;
+         adb.irq = 0; adb.pending = 0;
+         break;
+     }
+@@ -233,7 +311,17 @@ static void adb_tick(uint64_t now)
+     if (!adb.pending || now < adb.due) return;
+     adb.pending = 0;
+     if (adb.state == ADB_NEW_COMMAND) { adb_talk(via.sr); via.ifr |= IFR_SR; }
+-    else if (adb.state == ADB_XFER_EVEN || adb.state == ADB_XFER_ODD) { if (!adb.direction) via.sr = adb.send; via.ifr |= IFR_SR; }
++    else if (adb.state == ADB_XFER_EVEN || adb.state == ADB_XFER_ODD) {
++        if (adb.direction) adb_listen();
++        else {
++            via.sr = adb.send;
++            if (reply && !adb.datasize) {
++                reply->head = (reply->head + 1) % LIVE_DEPTH;
++                reply->count--; reply = 0;
++            }
++        }
++        via.ifr |= IFR_SR;
++    }
+ }
+ 
+ static void via_timers(uint64_t now)
+@@ -247,7 +335,7 @@ static void via_timers(uint64_t now)
+         uint64_t el = now - via.t2_start;
+         if (el >= (uint64_t)via.t2l + 2) { via.ifr |= IFR_T2; via.t2_run = 0; }
+     }
+-    while (now >= via.next_vbl) { via.ifr |= IFR_CA1; via.next_vbl += VBL_TICKS; via.vbls++; }
++    while (now >= via.next_vbl) { via.ifr |= IFR_CA1; via.next_vbl += VBL_TICKS; via.vbls++; adb_autopoll(); }
+     while (now >= rtc.next_second) { via.ifr |= IFR_CA2; rtc.next_second += VIA_HZ; rtc.seconds++; }
+     adb_tick(now);
+ }
+@@ -578,7 +666,10 @@ void psmac_image_add(const char *name, uint8_t *data, uint32_t len)
+     struct disk *d = &disks[ndisk];
+     int k = 0; while (name[k] && k < 47) { d->name[k] = name[k]; k++; } d->name[k] = 0;
+     d->ram = data; d->fd = -1; d->card = 0; d->blocks = len / 512; d->writable = 1;
+-    d->scsi = !psmac_board_solo || disks_scsi || ndisk == 0;
++    /* A raw System volume lacks a SCSI driver partition. Use the slot-9
++       PiDisk boot record when starting explicitly from the RAM image. */
++    const char *boot = psmac_option("mac.boot");
++    d->scsi = !psmac_board_solo || disks_scsi || (ndisk == 0 && !(boot && boot[0] == 'i'));
+     if (psmac_board_solo) disk_publish(d, ndisk);
+     __atomic_store_n(&ndisk, ndisk + 1, __ATOMIC_RELEASE);   /* complete before it is seen: a disk image on the card arrives from core 3 (psmac_card.c) */
+ }
+@@ -699,6 +790,7 @@ void psmac_solo_reset(void)
+     uint64_t now = via_now();
+     via.orb = via.ora = via.ddrb = via.ddra = via.acr = via.pcr = via.ifr = via.ier = 0; via.t1_run = via.t2_run = 0;
+     via.next_vbl = now + VBL_TICKS; rtc.next_second = now + VIA_HZ;
++    live_reset();
+     adb.state = ADB_IDLE; adb.irq = 0; adb.pending = 0; adb.datasize = 0;
+     for (int c = 0; c < 2; c++) {
+         for (int i = 0; i < 16; i++) {
+@@ -724,7 +816,7 @@ void psmac_solo_init(void)
+     static const char *const keys[] = { "mac.scsi0", "mac.scsi1", "mac.scsi2", "mac.scsi3", "mac.scsi4", "mac.scsi5", "mac.scsi6" };
+     for (int i = 0; i < 7; i++) { const char *p = psmac_option(keys[i]); if (p) disk_add_file(p); }
+     psmac_solo_reset();
+-    kprintf("[PSMAC:SOLO] no Macintosh: VIA, RTC/PRAM, ADB (no devices), SCC, IWM (no drive) and an NCR 5380 answered here\n");
++    kprintf("[PSMAC:SOLO] no Macintosh: VIA, RTC/PRAM, ADB (keyboard/mouse), SCC, IWM (no drive) and an NCR 5380 answered here\n");
+ }
+ static void pram_overrides(void)
+ {
+@@ -774,4 +866,4 @@ void psmac_solo_report(void)
+     kprintf("[PSMAC:SOLO]   SCC: %u writes, %u interrupts, pending %02x, bytes at the clock's rate A %u B %u; A (modem) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR9 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x | B (printer) WR1 %02x WR3 %02x WR4 %02x WR5 %02x WR10 %02x WR11 %02x WR12 %02x WR14 %02x WR15 %02x\n",
+             scc.writes, scc.irqs, scc.ip, scc.bytes[1], scc.bytes[0], scc.wr[1][1], scc.wr[1][3], scc.wr[1][4], scc.wr[1][5], scc.wr[1][9], scc.wr[1][10], scc.wr[1][11], scc.wr[1][12], scc.wr[1][14], scc.wr[1][15],
+             scc.wr[0][1], scc.wr[0][3], scc.wr[0][4], scc.wr[0][5], scc.wr[0][10], scc.wr[0][11], scc.wr[0][12], scc.wr[0][14], scc.wr[0][15]);
+-}
++}
+\ No newline at end of file
+diff --git a/emu68/src/psmac/psmac_bus.c b/emu68/src/psmac/psmac_bus.c
+index be1ab2a..086c5bf 100644
+--- a/emu68/src/psmac/psmac_bus.c
++++ b/emu68/src/psmac/psmac_bus.c
+@@ -348,6 +348,10 @@ static void psmac_read_options(void)
+     const char *args = p->op_value, *tok;
+     psmac_boot_check_args(args);                         /* an option given twice: say which one counts */
+     psmac_se_options(args);                              /* mac.board=se first: the screen default below depends on it */
++    if (!psmac_board_solo) {
++        kprintf("NATIVE2: wrong board; stopped\n");
++        for (;;) __asm__ volatile("wfe");
++    }
+     if ((tok = find_token(args, "mac.dbg="))) {   /* mac.dbg=LO,HI: print the translator's view of blocks starting in [LO,HI] */
+         tok += 8; uint32_t lo = 0, hi = 0;
+         while ((*tok >= '0' && *tok <= '9') || (*tok >= 'a' && *tok <= 'f')) { lo = lo * 16 + (*tok <= '9' ? *tok - '0' : *tok - 'a' + 10); tok++; }
+@@ -962,6 +966,7 @@ void psmac_service_core(void)
+             turn_t0 = tn; turn_served = 0;
+         }
+         psmac_errand(PSMAC_ERR_LOOP);
++        if (transport_none && psmac_board_solo) { extern void live_poll(void); live_poll(); }
+         /* Inside a sector or a track of the floppy (a byte written or a nibble read in the last 100 us) this core
+            serves the Mac's bus cycles and nothing else: the log's characters, the screen, the speaker and every
+            other errand of a turn wait for the gap between sectors. On the owner's SE the last two late bytes of a
+@@ -1780,7 +1785,7 @@ static void declrom_why(const struct declcand *best, int br, int se_board, int w
+ }
+ static struct declcand *declrom_choose(uint32_t want_w, uint32_t want_h)
+ {
+-    int se_board = psmac_board_se && !psmac_board_solo, want_se = se_board && psmac_hdmi_mode == 1;
++    int se_board = psmac_board_se, want_se = se_board && psmac_hdmi_mode == 1;
+     if (se_board && !want_se) { want_w = 512; want_h = 342; }
+     for (;;) {
+         struct declcand *best = 0; int br = 99;
+@@ -2274,7 +2279,7 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
+            mapped before the identity map is made; its ROM is put in place below, if the file has one,
+            else those 16 KiB stay zero and the Slot Manager finds no card there */
+         extern void psmac_mmu_set_slot2(uintptr_t);
+-        if (psmac_board_se && !psmac_board_solo && psmac_hdmi_mode == 1) psmac_mmu_set_slot2(win_phys + PSMB_OFF_DECLROM2);
++        if (psmac_board_se && psmac_hdmi_mode == 1) psmac_mmu_set_slot2(win_phys + PSMB_OFF_DECLROM2);
+     }
+     psmac_mmu_init(ram_phys, ram_size, rom_phys);
+     const uint8_t *slot2_rom = 0; uint32_t slot2_len = 0;
+@@ -2312,8 +2317,8 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
+            stays empty and HDMI shows the SE's picture or the log. */
+         {   extern void psmac_display_layout(int se_card, int two);
+             slot2_rom = declrom_below(dr + PSMB_DECLROM_SIZE, declrom_len, &slot2_len);
+-            int se_card = slot2_rom != 0, two = se_card && psmac_board_se && !psmac_board_solo && psmac_hdmi_mode == 1;
+-            if (two) kprintf("[PSMAC] declaration ROM: two cards, the SE's screen in slot 9 (main) and the HDMI screen in slot $A (%u bytes at Mac 0x%08x)\n",
++            int se_card = slot2_rom != 0, two = se_card && psmac_board_se && psmac_hdmi_mode == 1;
++            if (two) kprintf("[PSMAC] declaration ROM: two cards, the SE's screen in slot 9 and the HDMI screen in slot $A (%u bytes at Mac 0x%08x)\n",
+                              slot2_len, PSMB_DECLROM2_PHYS + PSMB_DECLROM2_SIZE - slot2_len);
+             else if (se_card) kprintf("[PSMAC] declaration ROM: the HDMI screen's card (slot $A) left out: %s\n", !psmac_board_se || psmac_board_solo ? "this is the SE board's file, and this board is not an SE"
+                                        : psmac_hdmi_mode == 2 ? "HDMI shows the log (mac.hdmi=log)" : "HDMI mirrors the SE's screen (mac.hdmi=mirror)");
+@@ -2345,10 +2350,10 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
+                 kprintf("[PSMAC] declaration ROM: slot $A's video sResource not found; its screen stays as the file has it\n");
+             if (!se_card && !no_declrom) {
+                 uint32_t w0 = psmac_board_se && !psmac_board_solo ? 512 : screen_w, h0 = psmac_board_se && !psmac_board_solo ? 342 : screen_h;
+-                if (!(psmac_board_se && !psmac_board_solo)) rescreen_keep(dr + PSMB_DECLROM_SIZE, declrom_len, 0x84, 9, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE);
++                if (w0 != 512 || h0 != 342) rescreen_keep(dr + PSMB_DECLROM_SIZE, declrom_len, 0x84, 9, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE);
+                 /* on the SE board this card is the SE's screen: its one bit only, as the display block (psmac_display.c) */
+                 declrom_resize(dr + PSMB_DECLROM_SIZE, 0x84, 9, w0, h0, PSMB_WIN_PHYS + 0x900000u + PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE,
+-                               psmac_board_se && !psmac_board_solo);
++                               w0 == 512 && h0 == 342);
+             }
+             psmac_display_layout(se_card, two); }
+     }
+diff --git a/emu68/src/psmac/psmac_display.c b/emu68/src/psmac/psmac_display.c
+index daedd4e..388e49c 100644
+--- a/emu68/src/psmac/psmac_display.c
++++ b/emu68/src/psmac/psmac_display.c
+@@ -211,7 +211,11 @@ void psmac_display_init(uint8_t *win)
+        are two, the log at the HDMI size with mac.hdmi=log, and the SE's picture (the firmware scales
+        it up) with mac.hdmi=mirror, as before. */
+     uint32_t vw = w0, vh = h0;
+-    if (psmac_board_se && !psmac_board_solo && (nscr == 2 || con_keep)) {
++    /* Match LIVE's Pi buffer without changing the guest display or CRT pitch. */
++    if (psmac_board_solo && nscr == 1 && w0 == 512 && h0 == 342) {
++        vw = 640; vh = 480;
++    }
++    if (nscr == 2 || (psmac_board_se && !psmac_board_solo && con_keep)) {
+         psmac_hdmi_size(&w1, &h1);
+         if (!w1 || !h1) { w1 = fb_width ? fb_width : 640; h1 = fb_height ? fb_height : 480; }
+         vw = w1; vh = h1;
+@@ -272,7 +276,7 @@ void psmac_display_init(uint8_t *win)
+     /* a one-screen card on the SE board (mac.hdmi=log or mirror, mac.console=hdmi) is the SE's screen: one bit only,
+        as the SE shows nothing else (psmac_se_mark takes 1-bit frames). With colour depths offered, a depth kept in
+        parameter RAM or chosen in Monitors froze the SE's screen while the Mac went on (a tester's SE on 0.21) */
+-    else screen_init(&scr[0], win, PSMB_OFF_DISPLAY, PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE, w0, h0, psmac_board_se && !psmac_board_solo);
++    else screen_init(&scr[0], win, PSMB_OFF_DISPLAY, PSMB_OFF_BOUNCE, PSMB_BOUNCE_SIZE, w0, h0, w0 == 512 && h0 == 342);
+     if (nscr == 2) screen_init(&scr[1], win, PSMB_OFF_DISPLAY2, PSMB_OFF_BOUNCE2, PSMB_BOUNCE2_SIZE, w1, h1, 0);
+     vcs = nscr == 2 ? &scr[1] : &scr[0];
+     if (nscr == 2)
+@@ -779,6 +783,7 @@ static void convert_band(void)
+     else convert_rows(band_y, band_y + n);
+     uint64_t t1 = cnt_now();
+     frame_busy += t1 - t0; frame_bands++;
++
+     band_y += n;
+     if (band_y < band_h) return;
+     band_active = 0;
+@@ -856,6 +861,15 @@ void psmac_display_poll(void)
+        a Plus tester called the mouse sluggish. Comparing 342 rows of 64 bytes is a few microseconds; only
+        rows that changed go out on the wire */
+     if (psmac_board_se && !psmac_board_solo) se_frame();
++    /* The physical panel always consumes slot 9, independent of the main monitor. */
++    volatile struct psmb_display *crt = scr[0].disp;
++    if (psmac_board_solo && (crt->flags & PSMB_DISP_ENABLED) &&
++        crt->width == 512 && crt->height == 342 && crt->depth == 1 && crt->rowbytes == 64 &&
++        scr[0].one_bit && scr[0].win_size >= 342*64) {
++        extern void live_frame(const unsigned char *, unsigned);
++        live_frame(scr[0].win, crt->rowbytes);
++        if (vcs != &scr[0]) crt->frames++;
++    }
+     if (!(++tick_div & 1)) return;                                 /* a new HDMI frame every other tick: 30 a second */
+     if ((vd->flags & PSMB_DISP_ENABLED) && !con_keep) {
+         con_off = 1;
+@@ -873,6 +887,12 @@ void psmac_display_poll(void)
+ /* for the heartbeat */
+ void psmac_display_report(void)
+ {
++    #include "native_id.h"
++    extern char live_status(void);
++    extern unsigned live_metric(unsigned);
++    static const char badge[] = "SE7 " NATIVE_ID " ";
++    kprintf("[SE07] %s%c T%08x L%08x M%08x W%08x\n", badge, live_status(),
++            live_metric(0), live_metric(1), live_metric(2), live_metric(3));
+     { static uint32_t said; if (psmac_display_floppy_holds != said) { said = psmac_display_floppy_holds; kprintf("[PSMAC]   the HDMI picture has waited for the floppy %u times so far (no frame converted while the IWM writes)\n", said); } }
+     for (int i = 0; vcs && i < nscr; i++) {
+         volatile struct psmb_display *d = scr[i].disp;
+diff --git a/emu68/src/psmac/live.c b/emu68/src/psmac/live.c
+new file mode 100644
+index 0000000..faecc05
+--- /dev/null
++++ b/emu68/src/psmac/live.c
+@@ -0,0 +1,118 @@
++/* MPL-2.0. SE07 single-owner diagnostic; no guest addresses or commands. */
++#include <stdint.h>
++#include "support.h"
++#include "psmac.h"
++
++#define PERI            PSMAC_PERIPH_HI
++#ifndef LIVE_FIXTURE
++static volatile uint32_t *const gpio  = (volatile uint32_t *)(PERI + 0x200000);
++static volatile uint32_t *const gpclk = (volatile uint32_t *)(PERI + 0x101000);
++#endif
++static volatile uint32_t *const stmr  = (volatile uint32_t *)(PERI + 0x003000);   /* system timer: CLO at +4, CHI at +8 */
++#include "native.h"
++extern void live_input(unsigned device,unsigned packet);
++static unsigned state,mature;
++char live_status(void){
++    unsigned s=__atomic_load_n(&state,__ATOMIC_ACQUIRE);
++    return s==1 && __atomic_load_n(&mature,__ATOMIC_ACQUIRE)?'S':"-+!"[s];
++}
++void live_frame(const unsigned char *base,unsigned pitch){
++    native_frame(base,pitch);
++}
++#ifdef LIVE_FIXTURE
++unsigned live_metric(unsigned i){(void)i;return 0;}
++void live_poll(void){
++    static unsigned start,step;
++    if(!__atomic_load_n(&published,__ATOMIC_ACQUIRE))return;
++    unsigned t=LE32(stmr[1]);
++    if(!start)start=t;
++    if(step<5 && t-start>24000000u+step*650000u){
++        static const unsigned packets[]={0x9890,0x37ff,0x22ff,0xa2ff,0xb7ff};
++        live_input(step==0?3:2,packets[step]);
++        kprintf("[LIVE] fixture step %u\n",step);step++;
++    }
++}
++#else
++#include "panel/pins.h"
++static unsigned gpio_read(unsigned i){return LE32(gpio[i]);}
++static void gpio_write(unsigned i,unsigned v){gpio[i]=LE32(v);__asm__ volatile("dsb sy" ::: "memory");}
++static unsigned cm(unsigned o){return LE32(gpclk[o/4]);}
++static void setcm(unsigned o,unsigned v){gpclk[o/4]=LE32(v);__asm__ volatile("dsb sy" ::: "memory");}
++static unsigned now(void){return LE32(stmr[1]);}
++static void delay(unsigned us){unsigned t=now();while(now()-t<=us){} }
++static int se07_board(void){extern int psmac_board_type(void);return psmac_board_type()==0x11;}
++static void report(const char *s,unsigned value){kprintf("[SE07] %s %08x\n",s,value);}
++#include "panel/clock.h"
++#define psmac_gpio_init live_init
++#define psmac_gpio_active live_active
++#define psmac_gpio_reset_asserted live_reset_asserted
++#define psmac_gpio_timeouts live_timeouts
++#define psmac_gpio_ipl live_ipl
++#define psmac_gpio_ipl_zero live_ipl_zero
++#define psmac_gpio_pulse_reset live_pulse_reset
++#include "panel/wire.h"
++static unsigned filled;
++static int io(unsigned a,int width,int read,unsigned *v){
++    int redraw=filled==342*32 && width==2 && !read;
++    if(!se07_ready || !cycle(a,width,read,v,redraw)){stop_link();return 0;}
++    return 1;
++}
++#include "panel/panel.h"
++static unsigned short sent[342*32];
++/* A single writer, sampled by the HDMI status strip. */
++static unsigned metrics[4];
++unsigned live_metric(unsigned i){return __atomic_load_n(metrics+i,__ATOMIC_RELAXED);}
++static void count_event(unsigned i){__atomic_store_n(metrics+i,live_metric(i)+1,__ATOMIC_RELAXED);}
++static unsigned cursor,start_time,last_poll,device=2;
++static void finish(unsigned reason){
++    if(se07_ready && !park())reason=2;
++    __atomic_store_n(&state,reason,__ATOMIC_RELEASE);
++    report("stopped",reason);
++}
++void live_poll(void){
++    if(__atomic_load_n(&state,__ATOMIC_RELAXED)>=2 || !__atomic_load_n(&published,__ATOMIC_ACQUIRE))return;
++    if(!se07_claimed){
++        live_init();
++        if(!se07_ready || !begin_adb()){finish(2);return;}
++        start_time=last_poll=now();
++        __atomic_store_n(&state,1,__ATOMIC_RELEASE);
++    }
++    unsigned t=now();
++    if(t-start_time>=600000000u && !__atomic_load_n(&mature,__ATOMIC_RELAXED))
++        __atomic_store_n(&mature,1,__ATOMIC_RELEASE);
++    if(t-last_poll>=5000){
++        unsigned packet=0;
++        int result=talk(device==2?44:60,&packet);
++        unsigned elapsed=now()-t;
++        if(elapsed>live_metric(0))__atomic_store_n(metrics,elapsed,__ATOMIC_RELAXED);
++        if(elapsed>=5000)count_event(1);
++        if(result<0){finish(2);return;}
++        if(result && device==3)count_event(2);
++        if(result)live_input(device,packet);
++        device=5-device;
++        /* Leave service time for CRT and guest work even after a slow Talk. */
++        last_poll=now();
++    }
++    /* Keep initial readback single-step. Amortize service-loop overhead on redraws,
++       yielding between completed words when the input deadline is due. */
++    unsigned burst_start=now(), budget=filled==342*32 ? 4 : 1;
++    for(unsigned n=0;n<1024;n++){
++        unsigned i=cursor;
++        if(++cursor==342*32)cursor=0;
++        unsigned v=__atomic_load_n(target+i,__ATOMIC_RELAXED);
++        if(filled==342*32 && v==sent[i])continue;
++        unsigned a=VIDEO+2*i;
++        if(!access_panel(a,2,0,&v)){finish(2);return;}
++        count_event(3);
++        if(filled<342*32){
++            unsigned check=0;
++            if(!access_panel(a,2,1,&check) || check!=v){finish(2);return;}
++            filled++;
++        }
++        sent[i]=v;
++        if(!--budget)break;
++        unsigned end=now();
++        if(end-burst_start>=160 || end-last_poll>=5000)break;
++    }
++}
++#endif
+diff --git a/emu68/src/psmac/liveadb.h b/emu68/src/psmac/liveadb.h
+new file mode 100644
+index 0000000..76e723f
+--- /dev/null
++++ b/emu68/src/psmac/liveadb.h
+@@ -0,0 +1,8 @@
++#ifndef PSMAC_LIVEADB_H
++#define PSMAC_LIVEADB_H
++
++/* Service core, outside the Solo lock: successful two-byte Talk 0 only.
++   Device 2 = keyboard, 3 = mouse; first wire byte in bits 15..8. */
++void live_input(unsigned device, unsigned packet);
++
++#endif
+diff --git a/emu68/src/psmac/mirror.h b/emu68/src/psmac/mirror.h
+new file mode 100644
+index 0000000..631f30d
+--- /dev/null
++++ b/emu68/src/psmac/mirror.h
+@@ -0,0 +1,28 @@
++/* MPL-2.0. One producer (HDMI), one reader (SE07 owner). */
++static unsigned short target[342*32];
++static unsigned published;
++static void mirror_band(const unsigned char *base,unsigned pitch,unsigned bits,unsigned first,unsigned end){
++    unsigned step=bits/8;
++    if((bits!=16 && bits!=32) || pitch<640*step || end>480 || first>=end)return;
++    for(unsigned y=(first*342+479)/480;y<342;y++){
++        unsigned sy=y*480/342;
++        if(sy>=end)break;
++        const unsigned char *row=base+sy*pitch;
++        for(unsigned word=0;word<32;word++){
++            unsigned out=0;
++            for(unsigned bit=0;bit<16;bit++){
++                unsigned x=(word*16+bit)*640/512;
++                const unsigned char *p=row+x*step;
++                unsigned luma;
++                if(bits==32)luma=p[0]+2*p[1]+p[2];
++                else {
++                    unsigned c=p[0]+256*p[1];
++                    luma=((c&31)+(c>>11)+((c>>5)&63))*8;
++                }
++                out=out*2+(luma<512);
++            }
++            __atomic_store_n(target+y*32+word,(unsigned short)out,__ATOMIC_RELAXED);
++        }
++    }
++    if(end==480)__atomic_store_n(&published,1,__ATOMIC_RELEASE);
++}
+diff --git a/emu68/src/psmac/native.h b/emu68/src/psmac/native.h
+new file mode 100644
+index 0000000..83d5c73
+--- /dev/null
++++ b/emu68/src/psmac/native.h
+@@ -0,0 +1,12 @@
++/* MPL-2.0. Mac and SE both use MSB-left, 1 = black. No HDMI readback. */
++static unsigned short target[342*32];
++static unsigned published;
++static void native_frame(const unsigned char *frame, unsigned pitch){
++    if(!frame || pitch!=64)return;
++    for(unsigned i=0;i<342*32;i++){
++        unsigned short v=((unsigned)frame[i*2]<<8)|frame[i*2+1];
++        if(__atomic_load_n(target+i,__ATOMIC_RELAXED)!=v)
++            __atomic_store_n(target+i,v,__ATOMIC_RELAXED);
++    }
++    __atomic_store_n(&published,1,__ATOMIC_RELEASE);
++}
+diff --git a/emu68/src/psmac/native_id.h b/emu68/src/psmac/native_id.h
+new file mode 100644
+index 0000000..d48d4f4
+--- /dev/null
++++ b/emu68/src/psmac/native_id.h
+@@ -0,0 +1 @@
++#define NATIVE_ID "daea381d"
+diff --git a/emu68/src/psmac/panel/clock.h b/emu68/src/psmac/panel/clock.h
+new file mode 100644
+index 0000000..835ff8f
+--- /dev/null
++++ b/emu68/src/psmac/panel/clock.h
+@@ -0,0 +1,22 @@
++/* BCM2711 only. Linux clk-bcm2835 register definitions. No ANA1 doubling.
++ * 648/54 is integral, so any nonzero 20-bit fraction is inexact. */
++static int exact(void)
++{
++    unsigned c=cm(0x1120), d=cm(0x1520), n=c&1023, p=(c>>12)&7, k=d&255;
++    return (cm(0x114)&1024) && !(cm(0x108)&0xc0) && (c&0x30000)==0x20000 &&
++           !(d&256) && p && k && !(cm(0x1220)&0xfffff) && n==12*p*k;
++}
++static int running(void)
++{
++    return exact() && (cm(0x74)&0xffffff)==0x5000 && (cm(0x70)&0x7ff)==0x95;
++}
++static int setup_gpclk(void)
++{
++    if (!exact()) return 0;
++    setcm(0x70,0x5a000020); delay(100);
++    if (cm(0x70)&0x90) return 0;
++    setcm(0x74,0x5a005000); delay(10);
++    if ((cm(0x74)&0xffffff)!=0x5000 || !exact()) return 0;
++    setcm(0x70,0x5a000015); delay(100);
++    return running();
++}
+diff --git a/emu68/src/psmac/panel/panel.h b/emu68/src/psmac/panel/panel.h
+new file mode 100644
+index 0000000..63c7ab0
+--- /dev/null
++++ b/emu68/src/psmac/panel/panel.h
+@@ -0,0 +1,55 @@
++/* SE reset overlay retained. Main video only; sound buffer starts beyond the last row. */
++#define VIDEO 0x7fa700u
++#define VIA 0xefe1feu
++static int allowed(unsigned a,int width,int read,unsigned v){
++ if(width==2)return !(a&1) && a>=VIDEO && a<VIDEO+342*64;
++ if(width!=1 || a<VIA || (a-VIA)%512)return 0;
++ switch((a-VIA)/512){
++ case 0:return read || !(v&~48u);
++ case 2:return read || v==48;
++ case 10:return read || v==44 || v==60;
++ case 11:return read || v==12 || v==28;
++ case 13:return read;
++ default:return 0;
++ }
++}
++static int access_panel(unsigned a,int w,int r,unsigned *v){return allowed(a,w,r,*v) && io(a,w,r,v);}
++static inline int screen(void){
++ for(unsigned pass=0;pass<2;pass++)for(unsigned y=0;y<342;y++)for(unsigned x=0;x<32;x++){
++  unsigned want=(y<6 || y>=336 || x==0 || x==31 || y%48<2)?65535:
++      (x==15 || x==16 || (y>=165 && y<177))?0:((x/4+y/48)&1)?0xffff:0x8000;
++  unsigned v=pass?0:want;
++  if(!access_panel(VIDEO+64*y+2*x,2,pass,&v) || v!=want)return 0;
++ }
++ return 1;
++}
++static int get(unsigned r,unsigned *v){*v=0;return access_panel(VIA+512*r,1,1,v);}
++static int set(unsigned r,unsigned v){return access_panel(VIA+512*r,1,0,&v);}
++static int begin_adb(void){
++ unsigned v;
++ return get(2,&v) && !v && get(11,&v) && !v && set(0,48) && set(2,48) && get(2,&v) && v==48 && set(11,12) && get(10,&v);
++}
++static unsigned stage;
++static int shifted(unsigned *b){
++ unsigned t=now(),f;
++ do{if(!get(13,&f))return 0;if(f&4)return get(0,b);}while(now()-t<12000);
++ return 0;
++}
++/* Drain timeout and autopoll packets, never attribute a collision to the requested device. */
++static int talk(unsigned command,unsigned *out){
++ unsigned b,x,packet=0;
++ stage=0;
++ if(!set(11,28)||!set(10,command)||!set(0,0)||!shifted(&b)||!set(11,12)||!get(10,&x))return -1;
++ int discard=!(b&8);
++ for(stage=1;stage<=9;stage++){
++  if(!set(0,stage%2?16:32)||!shifted(&b)||!get(10,&x))return -1;
++  if(stage==1 && !(b&8))discard=1;
++  if(stage>=3 && !(b&8)){
++   if(!set(0,48))return -1;
++   if(discard || stage!=3)return 0;
++   *out=packet;return 1;
++  }
++  packet=(packet<<8)|x;
++ }
++ return -1;
++}
+diff --git a/emu68/src/psmac/panel/pins.h b/emu68/src/psmac/panel/pins.h
+new file mode 100644
+index 0000000..e9877bd
+--- /dev/null
++++ b/emu68/src/psmac/panel/pins.h
+@@ -0,0 +1,8 @@
++#define REG_DATA 0
++#define REG_ADDR_LO 1
++#define REG_ADDR_HI 2
++#define REG_STATUS 3
++#define GPFSEL0_INPUT 0x00244240
++#define GPFSEL1_INPUT 0x00000000
++#define GPFSEL0_OUTPUT 0x09244240
++#define GPFSEL1_OUTPUT 0x09249249
+diff --git a/emu68/src/psmac/panel/wire.h b/emu68/src/psmac/panel/wire.h
+new file mode 100644
+index 0000000..264b21d
+--- /dev/null
++++ b/emu68/src/psmac/panel/wire.h
+@@ -0,0 +1,150 @@
++/* MPL-2.0. SE07 bench transport, single owner. Not for guest boot. */
++static int scratch_enabled;
++static unsigned last_ipl,se07_claimed,se07_ready,se07_errors;
++/* Derived from Aurora68 psmac_gpio.c (MPL-2.0), Pi 4 only. Longer
++ * register strobes; do not change select while RD or WR is asserted. */
++static void direction(int drive)
++{
++    gpio_write(0,drive?GPFSEL0_OUTPUT:GPFSEL0_INPUT);
++    gpio_write(1,drive?GPFSEL1_OUTPUT:GPFSEL1_INPUT);
++    gpio_write(2,(gpio_read(2)&~4095u)|(drive?0x249:0));
++}
++static void reg_write(unsigned reg,unsigned data)
++{
++    direction(1);
++    gpio_write(7,(data<<8)|(reg<<2)); delay(1);
++    gpio_write(7,128); delay(1);
++    gpio_write(10,128); delay(1);
++    gpio_write(10,0xffff0c); direction(0);
++}
++static unsigned reg_read(unsigned reg)
++{
++    gpio_write(7,reg<<2); delay(1);
++    gpio_write(7,64); delay(1);
++    unsigned value=(gpio_read(13)>>8)&65535;
++    gpio_write(10,64); delay(1);
++    gpio_write(10,12); return value;
++}
++static struct {
++    unsigned ipl,completed,stores;
++    unsigned dir_n,dir_bad,status_n,status_low;
++} stats;
++static int input_ok(void)
++{
++    unsigned f=gpio_read(0);
++    stats.dir_n++;
++    if(f==GPFSEL0_INPUT)return 1;
++    stats.dir_bad++;
++    report("FSEL0 FAULT",f);
++    return 0;
++}
++static int status(const char *label)
++{
++    if(!input_ok())return 0;
++    unsigned st=reg_read(REG_STATUS), pins=gpio_read(13)&33;
++    if(!label)stats.ipl|=1u<<(st>>13);
++    last_ipl=st>>13;
++    stats.status_n++;stats.status_low|=st&3;
++    int ok=(st&0x1ff0)==0x17a0 && !(st&15) && pins==32;
++    if (label || !ok) report(label?label:"BEFORE READ",(pins<<16)|st);
++    return ok;
++}
++
++// Only even-address upper-byte status/config reads. No DMA, ports, data or floppy switches.
++static const unsigned ports[]={0xefe5fe,0xefe7fe,0xeffdfe,0xeffbfe,0x9ffff8,0x9ffffa,0x580020,0x580040};
++static int cycle(unsigned a,unsigned width,int read_op,unsigned *value,int redraw)
++{
++    if(!running() || !status(0) || !running())return 0;
++    /* SE07 retains mode A until a status write. The single owner already
++       checked mode, reset and sticky faults above. DATA does not launch AS. */
++    if(!redraw){
++        reg_write(REG_STATUS,2);
++        if(!running() || !status(0) || !running())return 0;
++    }
++    if(!read_op){
++        unsigned bits=width==1?(*value&255)*257:*value&65535;
++        reg_write(REG_DATA,bits);
++        if(redraw){
++            if(!running() || !input_ok() || (gpio_read(13)&33)!=32)return 0;
++        }else if(!running() || !status(0) || !running())return 0;
++    }
++    reg_write(REG_ADDR_LO,a&65535);
++    if((gpio_read(13)&33)!=33 || !running()){report("BUSY / RESET / CLOCK",a);return 0;}
++    reg_write(REG_ADDR_HI,(read_op?512:0)|(width==1?256:0)|(a>>16));
++    unsigned start=now();
++    // Allow a full VIA E-clock handshake before the first BUSY poll.
++    delay(3);
++    while(gpio_read(13)&1){
++        if(now()-start>=300000){report("BUSY TIMEOUT",a);return 0;}
++    }
++    if(!running() || !status(0))return 0;
++    if(!read_op){stats.stores++;return 1;}
++    unsigned first=0;
++    for(unsigned i=0;i<3;i++){
++        if(!running() || !input_ok() || (gpio_read(13)&33)!=32)return 0;
++        unsigned v=reg_read(REG_DATA);
++        if(width==1)v=(a&1)?v&255:v>>8;
++        if(i && v!=first){report("UNSTABLE AT",a);return 0;}
++        first=v;
++    }
++    if(!running() || !status(0))return 0;
++    *value=first;
++    stats.completed++;
++    return 1;
++}
++
++static int park(void)
++{
++    scratch_enabled=0;
++    se07_ready=0;
++    if(!running()){
++        gpio_write(0,GPFSEL0_INPUT&~(7u<<12));
++        return 0;
++    }
++    int clean=status("BEFORE RESET");
++    if(!running())return 0;
++    reg_write(REG_STATUS,0);delay(100);
++    return status("AFTER RESET") && clean && running();
++}
++static void stop_link(void)
++{
++    se07_errors++;
++    if(se07_ready)park();
++}
++void psmac_gpio_init(void)
++{
++    if(se07_claimed)return;
++    se07_claimed=1;
++    if(!se07_board() || (gpio_read(0)&(7u<<12)) || !setup_gpclk())return;
++    gpio_write(10,0xffffcc); /* preload low before connecting strobes */
++    gpio_write(0,GPFSEL0_INPUT&~(7u<<12));
++    gpio_write(1,0);gpio_write(2,gpio_read(2)&~4095u);
++    if (!running()) return;
++    direction(0);delay(30000);
++    if (gpio_read(0)!=GPFSEL0_INPUT || !running() || !status("HELD") ||
++        !status("CONFIRM") || !running()) return;
++    reg_write(REG_STATUS,2); /* release only; never clear sticky evidence */
++    delay(10000);
++
++    se07_ready=1;
++    if(!running() || !status("RELEASE"))stop_link();
++}
++int psmac_gpio_active(void){return se07_claimed;}
++int psmac_gpio_reset_asserted(void){return !se07_ready || !(gpio_read(13)&32);}
++uint32_t psmac_gpio_timeouts(void){return se07_errors;}
++int psmac_se07_failed(void){return !se07_ready;}
++unsigned psmac_gpio_ipl(void)
++{
++    if(!se07_ready)return 0;
++    if(!running() || !status(0)){stop_link();return 0;}
++    return last_ipl;
++}
++int psmac_gpio_ipl_zero(void){return se07_ready && !!(gpio_read(13)&2);}
++void psmac_gpio_pulse_reset(void)
++{
++    if(!se07_ready || !park()){se07_errors++;return;}
++    delay(30000);
++    if(!running() || !status("HELD")){se07_errors++;return;}
++    reg_write(REG_STATUS,2);delay(10000);se07_ready=1;
++    if(!running() || !status("RELEASE"))stop_link();
++}
+diff --git a/emu68/src/psmac/passive.c b/emu68/src/psmac/passive.c
+new file mode 100644
+index 0000000..735d6cc
+--- /dev/null
++++ b/emu68/src/psmac/passive.c
+@@ -0,0 +1,21 @@
++/* MPL-2.0. Diskless Solo only. No PiStorm clock, reset, JTAG or motherboard access. */
++#include <stdint.h>
++
++void psmac_gpio_init(void) { }
++int psmac_gpio_active(void) { return 1; } /* reserve the data lines against UART remux */
++int psmac_gpio_reset_asserted(void) { return 0; }
++void psmac_gpio_pulse_reset(void) { }
++unsigned psmac_gpio_ipl(void) { return 0; }
++int psmac_gpio_ipl_zero(void) { return 1; }
++uint32_t psmac_gpio_timeouts(void) { return 0; }
++void psmac_gpio_scc_unspaced(int on) { (void)on; }
++uint32_t psmac_gpio_read(uint32_t a, int size) { (void)a; (void)size; return UINT32_MAX; }
++void psmac_gpio_write(uint32_t a, int size, uint32_t v) { (void)a; (void)size; (void)v; }
++int psmac_gpio_jtag(uint32_t *id, uint32_t *uc) { (void)id; (void)uc; return -1; }
++int psmac_gpio_cpld(uint32_t *id, uint32_t *uc) { *id = *uc = 0; return 0; }
++const char *psmac_cpld_name(uint32_t uc) { (void)uc; return "passive"; }
++void psmac_gpio_clock(uint32_t *src, uint32_t *div, int *pi4) { *src = 0; *div = 1; *pi4 = 1; }
++
++/* v0.23 registers this only on the legacy GPIO path. Solo has no
++ * legacy physical ROM overlay. SE07 panel reset remains in panel/wire.h. */
++void psmac_gpio_on_ext_reset(void (*fn)(void)) { (void)fn; }

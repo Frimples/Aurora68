@@ -1,5 +1,15 @@
 # Aurora68
 
+## Frimples Raspberry Pi 4 build
+
+[CR84 prerelease and download](https://github.com/Frimples/Aurora68/releases/tag/cr84) | [Installation, test results and source](https://github.com/Frimples/Aurora68/tree/cr84/pi4/cr84)
+
+CR84 is an experimental kernel upgrade for a Macintosh SE with a Classic PiStorm, a Pi 4B and SE-10. It addresses a floppy write failure seen on CR83. Emulator tests passed. Physical confirmation is pending.
+
+## Upstream Aurora68
+
+The instructions below cover upstream Aurora68. For Pi 3 or Zero 2, see the [upstream releases](https://github.com/farsonic/Aurora68/releases).
+
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20Aurora68-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/farsonic)
 
 A Raspberry Pi on a PiStorm in a compact Macintosh's 68000 socket. It runs Emu68 and boots Apple's Macintosh
