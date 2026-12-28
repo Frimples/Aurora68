@@ -132,6 +132,7 @@ static struct {
 } sd;
 
 #include "sd36.h"
+#include "boot85.h"
 static int sd_cmd(uint32_t idx, uint32_t arg, uint32_t flags, uint32_t *rsp)
 {
     uint64_t t = cnt();
@@ -261,6 +262,14 @@ static int fsm_wait(uint32_t us)
 }
 static int sd_read(uint32_t lba, uint8_t *buf)
 {
+    if(sd85){
+        if(sd.state!=1 || read_sector36(lba,buf)){
+            sd.errors++;
+            if(medium36.state!=1)sd.state=-1;
+            return -1;
+        }
+        sd.reads++;return 0;
+    }
     if (sd.state != 1) return -1;
     w(SDHBCT, 512); w(SDHBLC, 1);
     if (sd_cmd(17, sd.ccs ? lba : lba * 512u, CMD_READ, 0)) return -2;
@@ -279,6 +288,11 @@ static int sd_read(uint32_t lba, uint8_t *buf)
    costs it an access time of its own. */
 static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t n)
 {
+    if(sd85){
+        if((uint64_t)lba+n>work36_capacity)return -1;
+        for(uint32_t i=0;i<n;i++)if(sd_read(lba+i,buf+i*512u))return -1;
+        return 0;
+    }
     if (n == 1) return sd_read(lba, buf);
     if (sd.state != 1) return -1;
     w(SDHBCT, 512); w(SDHBLC, n);
@@ -303,6 +317,7 @@ static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t n)
 /* a write in two halves: the data goes out now, the card's programming is waited for by polling */
 static int sd_write_start(uint32_t lba, const uint8_t *buf)
 {
+    if(sd85)return -1;
     if (sd.state != 1 || sd.ro) return -1;
     w(SDHBCT, 512); w(SDHBLC, 1);
     if (sd_cmd(24, sd.ccs ? lba : lba * 512u, CMD_WRITE, 0)) return -2;
@@ -317,6 +332,7 @@ static int sd_write_start(uint32_t lba, const uint8_t *buf)
 /* 1 done, 0 still programming, < 0 failed */
 static int sd_write_poll(void)
 {
+    if(sd85)return -1;
     uint32_t f = EDM_FSM(r(SDEDM));
     if (f != FSM_DATA && f != FSM_IDENT) return 0;
     uint32_t h = r(SDHSTS);
@@ -329,6 +345,7 @@ static int sd_write_poll(void)
 }
 static int sd_write(uint32_t lba, const uint8_t *buf)                 /* the small writes: directory, FAT, pairings */
 {
+    if(sd85)return write_log85(lba,buf);
     if (sd_write_start(lba, buf)) return -1;
     uint32_t t = ms();
     for (;;) { int k = sd_write_poll(); if (k == 1) return 0; if (k < 0 || ms() - t > 1000) return -2; pump(); }
@@ -347,8 +364,10 @@ static inline void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (ui
 static inline void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t clus_lba(uint32_t c) { return fs.data_lba + (c - 2) * fs.spc; }
 static int is_fat_vbr(const uint8_t *b) { return b[510] == 0x55 && b[511] == 0xaa && (b[0] == 0xeb || b[0] == 0xe9) && le16(b + 11) == 512 && b[13] && b[16]; }
+static int valid_fat85(uint32_t,const uint8_t *);
 static int fs_mount(void)
 {
+    uint32_t partition85=0;
     if (sd_read(0, sec)) return -1;
     uint32_t part = 0;
     if (!is_fat_vbr(sec)) {
@@ -356,10 +375,11 @@ static int fs_mount(void)
         for (int i = 0; i < 4 && !part; i++) {
             const uint8_t *e = sec + 0x1be + 16 * i;
             uint8_t t = e[4];
-            if ((t == 0x0b || t == 0x0c || t == 0x0e || t == 0x06 || t == 0x04) && le32(e + 12)) part = le32(e + 8);
+            if ((t == 0x0b || t == 0x0c || t == 0x0e || t == 0x06 || t == 0x04) && le32(e + 12)) {part = le32(e + 8);partition85=le32(e+12);}
         }
         if (!part || sd_read(part, sec) || !is_fat_vbr(sec)) return -3;
     }
+    if(sd85 && (!valid_fat85(part,sec) || (part && end85>(uint64_t)part+partition85)))return -5;
     fs.part = part; fs.spc = sec[13]; fs.nfats = sec[16];
     uint32_t rsvd = le16(sec + 14), rootent = le16(sec + 17), tot = le16(sec + 19) ? le16(sec + 19) : le32(sec + 32);
     fs.fatsz = le16(sec + 22) ? le16(sec + 22) : le32(sec + 36);
@@ -372,6 +392,10 @@ static int fs_mount(void)
     if (!fs.fat32 && fs.clusters < 4085u) return -4;                   /* FAT12: a floppy, not a boot card */
     fs.root_clus = fs.fat32 ? le32(sec + 44) : 0;
     fs.fsinfo = fs.fat32 ? part + le16(sec + 48) : 0;
+    if(sd85){
+        if(fs.fsinfo<=part || fs.fsinfo>=fs.fat_lba)fs.fsinfo=0;
+        mounted85=1; fsec_lba=0xffffffffu;
+    }
     fs.ok = 1;
     return 0;
 }
@@ -381,8 +405,10 @@ static uint32_t fat_get(uint32_t c)
     if (lba != fsec_lba) { if (sd_read(lba, fsec)) return 0x0fffffffu; fsec_lba = lba; }
     return fs.fat32 ? le32(fsec + off % 512u) & 0x0fffffffu : le16(fsec + off % 512u);
 }
+#include "fat85.h"
 static int fat_set(uint32_t c, uint32_t v)                             /* in every copy of the FAT */
 {
+    if(sd85 && (c<2 || c>=fs.clusters+2))return -1;
     uint32_t off = c * (fs.fat32 ? 4u : 2u);
     for (uint32_t i = 0; i < fs.nfats; i++) {
         uint32_t lba = fs.fat_lba + i * fs.fatsz + off / 512u;
@@ -519,6 +545,11 @@ static int find_sector(uint32_t lba, void *vctx)
                   : x->pass == 3 ? is_cd_name(shown, le32(e + 28))      /* AuroraPPC: the first CD image */
                   : is_image_name(shown, le32(e + 28)) && !image_taken(shown)
                   && (x->pass != 1 || !aurora_image(shown)) && (x->pass != 2 || aurora_image(shown));
+        if(hit && !x->name && sd85 && x->pass!=3){
+            uint32_t c=(fs.fat32?(uint32_t)le16(e+20)<<16:0)|le16(e+26);
+            int type=kind85(c,le32(e+28));
+            if(!type || (x->pass==4 && (type==1 || aurora_image(shown))))hit=0;
+        }
         if (hit && !x->name) { unsigned k = 0; while (shown[k] && k < sizeof x->found - 1) { x->found[k] = shown[k]; k++; } x->found[k] = 0; }
         x->lfn_ok = 0;
         if (hit) {
@@ -552,7 +583,10 @@ static uint32_t clus_alloc(void)
     }
     for (uint32_t n = 0; n < fs.clusters; n++) {
         uint32_t c = 2 + (start - 2 + n) % fs.clusters;
+        if(sd85 && (medium36.state!=1 || offline85))return 0;
         if (fat_get(c) == 0) {
+            uint32_t v85=0;
+            if(sd85 && (!mirrored85(c,&v85) || v85))return 0;
             if (fat_set(c, fs.fat32 ? 0x0fffffffu : 0xffffu)) return 0;
             if (fs.fsinfo && !sd_read(fs.fsinfo, sec) && le32(sec) == 0x41615252u) {
                 uint32_t fc = le32(sec + 488); if (fc != 0xffffffffu && fc) put32(sec + 488, fc - 1);
@@ -870,6 +904,7 @@ static uint32_t logf_tail, logf_nclus;
    photograph of the last screenful (the first SE boot, 20 November 2026). The SE board saves
    every 30 seconds unless told otherwise; the file is overwritten in place, never grows. */
 static uint32_t logsave_s, logsave_last, logf_saves; static int logf_quiet;
+static int valid_log85(const struct cfile *f);
 static void logf_step(void)
 {
     extern uint32_t psmac_log_copy(uint8_t *out, uint32_t max);
@@ -897,6 +932,14 @@ static void logf_step(void)
         if (why == 4) con_saves++;
         uint32_t h = 0; while (hd[h]) { logf_buf[h] = (uint8_t)hd[h]; h++; }
         if (!logf_which) {
+            if(sd85){
+                extern int slot_ready85(void),psmac_image_count(void);
+                char line[180];
+                sprintf(line,"[SD85] CR85 " D23_ID " slot9=%s mode=%s FAT%d disks=%d interval=%u s\n",
+                        slot_ready85()?"present":"missing", pinned85?"pinned":"discovery-locked",
+                        fs.fat32?32:16,psmac_image_count(),logsave_s);
+                for(unsigned k=0;line[k];k++)logf_buf[h++]=(uint8_t)line[k];
+            }
             /* first the log without the heartbeat's reports, from the start or its last 60 KiB (psmac_bus.c, ev_ring), so
                that a line said once survives; then the ring's last 56 KiB with the latest heartbeats (docs/27 section 11) */
             extern uint32_t psmac_log_events_copy(uint8_t *out, uint32_t max);
@@ -927,6 +970,7 @@ static void logf_step(void)
             else if (file_create(logf_which ? "LINUXCON" : "AURORA68", "LOG", &logf_file)) { logf_fail("could not create it (root directory or card full?)"); return; }
             else { logf_have = 1; kprintf("[CARD] %s created\n", logf_names[logf_which]); }
         }
+        if(sd85 && !valid_log85(&logf_file)){logf_fail("unsafe log chain or directory entry");return;}
         if (logf_file.clus < 2) {                      /* an empty file made elsewhere: no cluster yet */
             uint32_t c = clus_alloc();
             if (!c || sd_read(logf_file.dir_lba, sec)) { logf_fail("no free cluster"); return; }
@@ -943,7 +987,7 @@ static void logf_step(void)
     if (logf_phase == 2) {
         if (logf_nclus * fs.spc * 512u < logf_len) {
             uint32_t nc = clus_alloc();                /* taken, marked end of chain... */
-            if (!nc) { logf_fail("the card is full"); return; }
+            if (!nc) { logf_fail(sd85 && (sd.state!=1 || offline85) ? "SD I/O error" : "the card is full"); return; }
             if (fat_set(logf_tail, nc)) { logf_fail("FAT write failed"); return; }    /* ...then joined on */
             logf_tail = nc; logf_nclus++;
             return;
@@ -1095,6 +1139,30 @@ struct img {
     uint32_t rd_secs, wr_secs;                   /* the Mac's reads and writes, for the heartbeat */
 };
 static struct img imgs[8]; static int nimg;            /* up to four of the Mac's own, and the virtual SCSI devices' */
+/* Reject a stale or damaged log before updating any existing sectors.
+ * One validation per boot, while the service owns the only FAT writer. */
+static int valid_log85(const struct cfile *f){
+    static int checked;
+    if(checked)return 1;
+    if(f->dir_off>480 || sd_read(f->dir_lba,sec))return 0;
+    const uint8_t *e=sec+f->dir_off;
+    if(__builtin_memcmp(e,"AURORA68LOG",11) || (e[11]&0x19) || f->size>LOGF_CAP)return 0;
+    uint32_t c=f->clus,n=0;
+    if(!c)return !f->size;
+    while(!eoc(c)){
+        if(c<2 || c>=fs.clusters+2 || (fs.fat32 && c==fs.root_clus) ||
+           ++n>1+LOGF_CAP/(fs.spc*512u))return 0;
+        for(int i=0;i<nimg;i++)for(int j=0;j<imgs[i].next;j++){
+            struct ext *ex=&imgs[i].ext[j];
+            if(c>=ex->clus && c-ex->clus<ex->n)return 0;
+        }
+        uint32_t next=0;
+        if(!mirrored85(c,&next))return 0;
+        c=next;
+    }
+    if(!n || n*fs.spc*512u<f->size)return 0;
+    checked=1;return 1;
+}
 static const uint8_t *cont_ram; static uint32_t cont_len;
 static struct ext cont_ext[256]; static int cont_next;          /* the container file's extents */
 static volatile uint64_t last_dirty_t, first_dirty_t;
@@ -1144,12 +1212,15 @@ static int file_extents(const struct cfile *f, struct ext *ext, int max)
 {
     int n = 0;
     uint32_t c = f->clus, guard = 0, k = 0, last = 0;
+    uint32_t limit85=(uint32_t)(((uint64_t)f->size+fs.spc*512u-1)/(fs.spc*512u));
     while (c >= 2 && !eoc(c) && guard++ < fs.clusters) {
+        if(sd85 && (c>=fs.clusters+2 || k>=limit85))return 0;
         if (n && last + 1 == c) { if (ext) ext[n - 1].n++; }
         else { if (n >= max) return -1; if (ext) { ext[n].clus = c; ext[n].n = 1; ext[n].first = k; } n++; }
         last = c; k++;
         c = fat_get(c);
     }
+    if(sd85 && (!eoc(c) || k!=limit85))return 0;
     return n;
 }
 /* the card sector holding byte off of an image's file, and how many sectors follow it in the same extent.
@@ -1251,6 +1322,11 @@ static int image_take(const char *name, const struct cfile *f)
     /* mac.imagemode= (24 November 2026, "disk images served from the card" below): ram, card, or auto (the
        default): in memory when the image is at most IMG_RAM_AUTO_MB and leaves the cache's worth to spare,
        as every image was before, else served from the card */
+    if(sd85){
+        int kind=kind85(f->clus,f->size);
+        if(!kind)return 0;
+        return image_take_card(name,f,kind==2?"SD85 partitioned":"SD85 flat");
+    }
     int mode = image_mode();
     uint32_t left = memory_left_mb(), mb = (f->size + (1u << 20) - 1) >> 20;
     if (mode == 1) return image_take_card(name, f, "mac.imagemode=card");
@@ -1308,9 +1384,9 @@ static void image_scan(void)
         }
         return;
     }
-    for (int pass = 1; pass <= 2; pass++) {             /* the user's images, then the Aurora68 programs' (aurora_image) */
+    for (int pass = sd85?0:1; pass <= 2; pass++) {             /* the user's images, then the Aurora68 programs' (aurora_image) */
         while (nimg < 4) {
-            x.name = 0; x.found[0] = 0; x.lfn_ok = 0; x.pass = pass;
+            x.name = 0; x.found[0] = 0; x.lfn_ok = 0; x.pass = pass?pass:4;
             if (root_walk(find_sector, &x) != 1 || !image_take(x.found, &f)) break;
         }
     }
@@ -1948,6 +2024,13 @@ static int image_take_card(const char *name, const struct cfile *f, const char *
     psmac_boot_mark("card: disk image %s found (%u MB), served from the card", name, f->size >> 20);
     extern void psmac_image_add_card(const char *, int, uint32_t, int); extern int psmac_image_count(void), psmac_image_is_scsi(int);
     extern void psmac_mbox_add_card_disk(const char *, int, uint32_t, int);
+    if(sd85 && name_eq(why,"SD85 flat") && !(psmac_option("mac.boot") && psmac_option("mac.boot")[0]=='s')
+       && !(psmac_option("mac.disks") && psmac_option("mac.disks")[0]=='s')){
+        extern void psmac_image_register37(const char *,int,uint32_t);
+        psmac_image_register37(m->name,h,f->size/512u);
+        psmac_mbox_add_card_disk(m->name,h,f->size/512u,0);
+        return 1;
+    }
     if (psmac_board_solo) psmac_image_add_card(m->name, h, f->size, m->ok);          /* the first is SCSI ID 0 */
     if (!psmac_board_solo || !psmac_image_is_scsi(psmac_image_count() - 1)) psmac_mbox_add_card_disk(m->name, h, f->size / 512u, m->ok);
     return 1;
@@ -2276,6 +2359,18 @@ static void card_poll_locked(void)
         return;
     }
     if (sd.state != 1) return;
+    if(sd85){
+        if(save85 && !offline85 && medium36.state==1){
+            if(__atomic_load_n(&logf_state,__ATOMIC_ACQUIRE)==1){
+                logging85=1;logf_step();logging85=0;
+                if(logf_state==3)offline85=1;
+            }else if(logsave_s && ms()-logsave_last>=logsave_s*1000u){
+                logsave_last=ms();logf_req=3;
+                __atomic_store_n(&logf_state,1,__ATOMIC_RELEASE);
+            }
+        }
+        return;
+    }
     if (fl.busy) { flush_poll(); return; }             /* a sector is being programmed: nothing else touches the card */
     if (boot_jobs()) return;
     if (psmac_recovery_on()) return;                   /* a recovery start: the card is the recovery's alone (psmac_recovery.c) */
@@ -2314,7 +2409,41 @@ static void card_start(void)
     { const char *o = psmac_option("mac.cardslow"); if (o) { uint32_t v = 0; while (*o >= '0' && *o <= '9') v = v * 10 + (uint32_t)(*o++ - '0'); card_slow_us = v; kprintf("[CARD] mac.cardslow=%u: %u us more per sector read (a slow card, for the testbed)\n", v, v); } }
     const char *o = psmac_option("mac.card");
     if (o && o[0] == 'o' && o[1] == 'f') { sd.state = -2; pair_state = -1; kprintf("[CARD] off (mac.card=off)\n"); return; }
-    if (alice_pi_is_2711()) { sd.state = -1; pair_state = -1; start36(); return; }
+    if (alice_pi_is_2711()) {
+        pair_state=-1;
+        if(!board85()){sd.state=-1;return;}
+        if(!early_done){
+            if(init85()){sd.state=-1;return;}
+            sd.state=1;
+            if(fs_mount()){sd.state=-1;kprintf("[SD85] no supported FAT volume\n");return;}
+        }
+        sd.ro=1;fl.img=-1;
+        const char *ls=psmac_option("mac.logsave");
+        logsave_s=0;
+        if(ls)while(*ls>='0' && *ls<='9'){
+            if(logsave_s>8640){logsave_s=0;break;}
+            logsave_s=logsave_s*10+(*ls++-'0');
+        }
+        save85=(!o || !name_eq(o,"ro")) && (!ls || logsave_s);
+        if(o && !name_eq(o,"auto") && !name_eq(o,"ro") && !name_eq(o,"on")){
+            if(!name_eq(o,"direct") && !name_eq(o,"work")){
+                kprintf("[SD85] unknown card option, discovery disabled\n");save85=0;return;
+            }
+            pinned85=1;start36();
+            if(!online37){save85=0;kprintf("[SD85] pinned mode refused, no automatic fallback\n");return;}
+        }else{
+            if(psmac_option("mac.sdsys") || psmac_option("mac.sdapps") || psmac_option("mac.sdwork")){
+                kprintf("[SD85] incomplete pin options, no automatic fallback\n");save85=0;return;
+            }
+            image_scan();
+        }
+        logsave_last=ms();
+        extern int psmac_image_count(void);
+        kprintf("[SD85] CR85 " D23_ID "\n");
+        kprintf("[SD85] %s FAT%d images=%d log=%s interval=%u\n",pinned85?"pinned":"discovery (locked)",fs.fat32?32:16,psmac_image_count(),save85?"boot":"off",logsave_s);
+        if(save85){logf_req=3;__atomic_store_n(&logf_state,1,__ATOMIC_RELEASE);}
+        return;
+    }
     sd.ro = o && o[0] == 'r' && o[1] == 'o';
     int e = early_done ? early_init_rc : sd_init();
     if (e) { sd.state = -1; pair_state = -1; kprintf("[CARD] the SD card does not answer on the sdhost controller (%d, status %x)\n", e, sd.last_hsts); return; }
@@ -2542,10 +2671,10 @@ int psmac_card_early(void)
     if (early_done) return early_init_rc || early_mount_rc ? -1 : 0;
     if (early_failed) return -1;
     const char *o = psmac_option("mac.card");
-    if ((o && o[0] == 'o' && o[1] == 'f') || alice_pi_is_2711()) return -1;   /* card_start says why */
+    if ((o && o[0] == 'o' && o[1] == 'f') || (alice_pi_is_2711() && !board85())) return -1;   /* card_start says why */
     uint64_t t0 = early_t0 = cnt();
     early_phase = 1;
-    early_init_rc = sd_init();
+    early_init_rc = alice_pi_is_2711()?init85():sd_init();
     early_phase = 0;
     if (early_init_rc) { early_undo("the card does not answer", t0); return -1; }
     sd.state = 1;
@@ -2655,6 +2784,7 @@ static void rec_unlock(void) { card_lock_core3 = 0; spinlock_release(&card_lock)
    the first failure switches to sd_write per sector for the rest of the start, and says so. */
 static int sd_write_multi(uint32_t lba, const uint8_t *buf, uint32_t n)
 {
+    if(sd85)return -1;
     if (sd.state != 1 || sd.ro) return -1;
     w(SDHBCT, 512); w(SDHBLC, n);
     if (sd_cmd(25, sd.ccs ? lba : lba * 512u, CMD_WRITE, 0)) return -2;

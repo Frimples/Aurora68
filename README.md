@@ -2,9 +2,19 @@
 
 ## Frimples Raspberry Pi 4 build
 
-[CR84 prerelease and download](https://github.com/Frimples/Aurora68/releases/tag/cr84) | [Installation, test results and source](https://github.com/Frimples/Aurora68/tree/cr84/pi4/cr84)
+**[Download the CR85 binary ZIP](https://github.com/Frimples/Aurora68/releases/download/cr85/Aurora68-Pi4-CR85.zip)** | [HDMI-only Solo guide](https://github.com/Frimples/Aurora68/blob/cr85/pi4/cr85/SOLO.md) | [SE upgrade, source and tests](https://github.com/Frimples/Aurora68/tree/cr85/pi4/cr85) | [Release notes](https://github.com/Frimples/Aurora68/releases/tag/cr85)
 
-CR84 is an experimental kernel upgrade for a Macintosh SE with a Classic PiStorm, a Pi 4B and SE-10. It addresses a floppy write failure seen on CR83. Emulator tests passed. Physical confirmation is pending.
+CR85 is an experimental Pi 4B upgrade for an existing Aurora68 card. It discovers declaration ROMs and Macintosh disk images on the boot partition and saves a startup log. Automatically discovered disks open read-only. Existing PiStorm direct-drive configurations keep their write settings. Emulator tested. Physical confirmation is pending.
+
+### Pi 4B with HDMI only
+
+Start with a copy of a working Aurora68 card. Back up the boot settings and any existing declaration ROM. Copy `cr85.img` and `aurora68.declrom` from the binary ZIP to the boot partition root. Keep your own ROM, container and bootable System image. Select `kernel=cr85.img` in `config.txt`. For Solo mode, put this on one line in `cmdline.txt`.
+
+```text
+enable_cache debug mac.board=solo mac.console=boot mac.hdmi=mirror mac.logsave=10
+```
+
+HDMI shows the only Mac desktop. No CRT or PiStorm is needed. Check `aurora68.log` if startup stalls. For a physical SE with SE-10, keep its existing command line, container and disk mappings. [CR84 remains available](https://github.com/Frimples/Aurora68/releases/tag/cr84).
 
 ## Upstream Aurora68
 

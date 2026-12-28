@@ -21,7 +21,7 @@ static void json44(char *b){
     unsigned f=__atomic_load_n(&d41.ro[0].done,__ATOMIC_ACQUIRE);
     unsigned s=__atomic_load_n(&d41.ro[1].done,__ATOMIC_ACQUIRE);
 #define SHOW44(k,d) (R41(ro[k].request)&1),R41(ro[k].request),d,R41(ro[k].result),R41(ro[k].samples),R41(ro[k].reads),R41(ro[k].addr),R41(ro[k].elapsed)
-    sprintf(b,"{\"kernel\":\"CR84\",\"physical\":\"diagnostics-read-only\",\"guest\":\"solo\",\"ready\":%u,\"fault\":%u,"
+    sprintf(b,"{\"kernel\":\"CR85\",\"physical\":\"diagnostics-read-only\",\"guest\":\"solo\",\"ready\":%u,\"fault\":%u,"
         "\"floppy\":{\"enabled\":%u,\"request\":%u,\"done\":%u,\"result\":%u,\"groups\":%u,\"reads\":%u,\"addr\":%u,\"us\":%u,"
         "\"drives\":%u,\"disks\":%u,\"sense\":%u,\"mixed\":%u,\"wireWrites\":%u},"
         "\"scsi\":{\"enabled\":%u,\"request\":%u,\"done\":%u,\"result\":%u,\"groups\":%u,\"reads\":%u,\"addr\":%u,\"us\":%u,"

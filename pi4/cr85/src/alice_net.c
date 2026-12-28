@@ -3136,7 +3136,7 @@ void alice_net_poll(void)
         if(bt41!=R41(bt)){
             W41(bt,bt41);I41(btchanges);
             if(bt41==AN_BT_FAILED)I41(btfail);
-            kprintf("[CR84] Bluetooth state=%u\n",bt41);
+            kprintf("[CR85] Bluetooth state=%u\n",bt41);
         }
         W41(eth,E.state);W41(disabled,E.disabled);W41(link,eth41->link);W41(speed,eth41->speed_mbps);
         W41(rx,eth41->rx_pkts);W41(tx,eth41->tx_pkts);W41(loss,eth41->rx_drop+eth41->tx_err);
@@ -3158,8 +3158,8 @@ void alice_net_poll(void)
             int ok=(rx->len==60 && E.tprod==1 && eth41->rx_head==1);
             for(unsigned i=0;i<60;i++)if(rx->data[i]!=i+2)ok=0;
             eth41->rx_tail=eth41->rx_head;eth41->rx_on=0;
-            if(ok)kprintf("[CR84] SIM GENET TX RX 60 bytes passed\n");
-            kprintf("[CR84] SIM GENET link/off/restart 1000 passed\n");
+            if(ok)kprintf("[CR85] SIM GENET TX RX 60 bytes passed\n");
+            kprintf("[CR85] SIM GENET link/off/restart 1000 passed\n");
         }
 #endif
     }                                     /* the Ethernet: a state machine, never waits */
@@ -3167,7 +3167,18 @@ void alice_net_poll(void)
     { extern int psmac_wifi_testbed_poll(volatile struct an_unit *u);   /* alice_psmac.c: 1 = a simulated radio owns unit 0 */
       if (psmac_wifi_testbed_poll(U(0))) return; }
 #endif
-    if (!wifi_running) { wifi_disabled = bootarg_word("wifi=off"); U(0)->kind = AN_KIND_WIFI; }
+    if (!wifi_running) {
+        wifi_disabled = bootarg_word("wifi=off");
+#ifdef D23_SIM
+        /* raspi4b TCG wires its SD card to the Wi-Fi controller. A CMD5
+         * probe here resets the simulated disk. Real EMMC2 is distinct. */
+        if (alice_pi_is_2711() && !wifi_disabled) {
+            kprintf("[SIM85] SDHCI0 reserved by virtual SD, no Wi-Fi model\n");
+            wifi_disabled = 1;
+        }
+#endif
+        U(0)->kind = AN_KIND_WIFI;
+    }
     fw_take();
     if (!wifi_running) {
         wifi_running = 1;

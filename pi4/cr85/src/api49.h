@@ -17,7 +17,7 @@ static int action49(const char *path){
     return 0;
 }
 static void json49(char *b){
-    sprintf(b,"{\"kernel\":\"CR84\",\"readOnly\":%s,\"allowMask\":%u,\"usbWriteOptIn\":%u,\"scsiOpenMask\":%u,\"usbVerified\":%u,\"usbWritten\":%u,\"usbSync\":%u,\"writeFailures\":%u,\"underruns\":%u,\"scBatchSaved\":%u,\"verifiedByIdThenFloppy\":[%u,%u,%u,%u,%u,%u,%u,%u],\"fault\":%u,\"managed\":%u,\"ready\":%u,\"command\":%u,"
+    sprintf(b,"{\"kernel\":\"CR85\",\"readOnly\":%s,\"allowMask\":%u,\"usbWriteOptIn\":%u,\"scsiOpenMask\":%u,\"usbVerified\":%u,\"usbWritten\":%u,\"usbSync\":%u,\"writeFailures\":%u,\"underruns\":%u,\"scBatchSaved\":%u,\"verifiedByIdThenFloppy\":[%u,%u,%u,%u,%u,%u,%u,%u],\"fault\":%u,\"managed\":%u,\"ready\":%u,\"command\":%u,"
         "\"enabled\":%u,\"desiredMask\":%u,\"mountedMask\":%u,\"ejectedMask\":%u,\"blockedMask\":%u,"
         "\"floppy\":{\"present\":%u,\"generation\":%u,\"heads\":%u,\"track\":%u,\"steps\":%u,\"hits\":%u,"
         "\"misses\":%u,\"retries\":%u,\"errors\":%u,\"probeFailure\":%u,\"motor\":%u,\"result\":%u},"

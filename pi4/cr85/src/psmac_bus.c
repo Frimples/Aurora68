@@ -62,7 +62,9 @@ void psmac_mmu_set_fb(uintptr_t f, uint32_t size);    /* psmac_mmu.c */
 static uintptr_t fb_big_phys;              /* the second display's big frame buffer (psmb.h) ... */
 static uint32_t fb_big_size = PSMB_FB_BIG_SIZE;   /* ... and its size: 9 MiB, more for a screen above 1920 x 1200 */
 static uint32_t screen_w, screen_h;        /* mac.screen=WxH: the second display's size (0: the VideoCore's) */
-static int no_declrom;                     /* no declaration ROM anywhere: said at every heartbeat, slot 9 is empty */
+static int no_declrom;
+int slot_ready85(void) { return !no_declrom; }
+                     /* no declaration ROM anywhere: said at every heartbeat, slot 9 is empty */
 uintptr_t psmac_fb_big_phys(void) { return fb_big_phys; }
 uint32_t psmac_fb_big_size(void) { return fb_big_size; }
 /* mac.hdmi= on the SE board (psmac_read_options): what the HDMI output is when the SE's own screen is
@@ -1803,6 +1805,7 @@ static void declrom_why(const struct declcand *best, int br, int se_board, int w
     }
     if (n) kprintf("\n");
 }
+extern int gate49(void);
 static struct declcand *declrom_choose(uint32_t want_w, uint32_t want_h)
 {
     int se_board = psmac_board_se, want_se = se_board && psmac_hdmi_mode == 1;
@@ -1823,7 +1826,9 @@ static struct declcand *declrom_choose(uint32_t want_w, uint32_t want_h)
         if (best->card && !best->p) {
             extern int32_t psmac_card_read_file(const char *name, uint8_t *buf, uint32_t max);
             int32_t n = psmac_card_read_file(best->name, card_declrom, sizeof card_declrom);
-            if (n < 20) { kprintf("[PSMAC] declaration ROM %s on the card could not be read: the next best is taken\n", best->name); best->bad = 1; continue; }
+            if (n < 20 || (gate49() && ((uint32_t)n!=best->len ||
+                BE32(*(const uint32_t *)(card_declrom+n-6))!=0x5A932BC7u ||
+                BE32(*(const uint32_t *)(card_declrom+n-16))>(uint32_t)n))) { kprintf("[PSMAC] declaration ROM %s on the card could not be read: the next best is taken\n", best->name); best->bad = 1; continue; }
             best->p = card_declrom; best->len = (uint32_t)n;
         }
         /* A release's card root holds every declaration ROM of the release, and aurora68-wifionly.declrom
@@ -1915,10 +1920,10 @@ static void driver49(uint8_t *top,unsigned bytes){
             match=p;
         }
     }
-    if(!match){kprintf("[CR84] unknown PiDisk, retaining 4 units\n");return;}
+    if(!match){kprintf("[CR85] unknown PiDisk, retaining 4 units\n");return;}
     for(unsigned i=0;i<sizeof diff49/sizeof diff49[0];i++)match[diff49[i].offset]=diff49[i].value;
     declrom_crc(top);slots49=12;
-    kprintf("[CR84] PiDisk 12 units in RAM\n");
+    kprintf("[CR85] PiDisk 12 units in RAM\n");
 }
 static int declrom_aux_reach;                  /* A/UX's tables are on: slot $A's modes outside its own megabyte leave the list (docs/26) */
 static int declrom_resize(uint8_t *top, uint8_t rid, uint32_t slot, uint32_t w, uint32_t h, uint32_t win_mac, uint32_t win_size, int one_bit_only)
@@ -2252,7 +2257,9 @@ void psmac_setup_memory(void *rom, uint32_t rom_sz)
         int from_container = cont.rom != (const uint8_t *)rom;      /* walk_container leaves a bare ROM where it was */
         if (from_container && !(o && o[0] == 'o' && o[1] == 'f')) {
             int before = ndcand;
-            if (psmac_card_declroms(declcand_card) == 0)
+            const char *card85=psmac_option("mac.card");
+            int fixed85=card85 && (card85[0]=='d' || card85[0]=='w');
+            if (!(gate49() && fixed85 && ndcand) && psmac_card_declroms(declcand_card) == 0)
                 for (int i = before; i < ndcand; i++)
                     kprintf("[PSMAC] card: declaration ROM %s, %u bytes\n", dcand[i].name, dcand[i].len);
         }

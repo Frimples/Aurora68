@@ -693,7 +693,7 @@ void psmac_image_register37(const char *name,int handle,uint32_t blocks)
     if(ndisk>=7)return;
     struct disk *d=&disks[ndisk];
     int k=0;while(name[k] && k<47){d->name[k]=name[k];k++;}d->name[k]=0;
-    d->ram=0;d->fd=-1;d->card=handle+1;d->blocks=blocks;d->writable=1;d->scsi=0;
+    d->ram=0;d->fd=-1;d->card=handle+1;d->blocks=blocks;d->writable=handle>=3700;d->scsi=0;
     __atomic_store_n(&ndisk,ndisk+1,__ATOMIC_RELEASE);
 }
 int psmac_image_count(void) { return ndisk; }
@@ -865,6 +865,15 @@ void psmac_solo_options(const char *args)
     extern const char *find_token(const char *, const char *);
     const char *tok;
     if ((tok = find_token(args, "mac.board="))) { tok += 10; if (tok[0] == 's' && tok[1] == 'o' && tok[2] == 'l' && tok[3] == 'o') { psmac_board_solo = 1; psmac_board_se = 1; } }
+    /* CR's physical SE transport is owned by live_poll, with the solo
+       guest chipset. Retain that single owner for the explicit SE spelling. */
+    if(tok && tok[0]=='s' && tok[1]=='e' && (unsigned char)tok[2]<=32){
+        extern int alice_pi_is_2711(void),psmac_board_type(void);
+        if(alice_pi_is_2711() && psmac_board_type()==0x11){
+            psmac_board_solo=1;psmac_board_se=1;
+            kprintf("[SD85] SE selected: CR live transport and guest chipset\n");
+        }
+    }
     if ((tok = find_token(args, "mac.solotrace="))) { tok += 14; uint32_t v = 0; while (*tok >= '0' && *tok <= '9') v = v * 10 + (*tok++ - '0'); trace_left = v; }
 }
 void psmac_solo_report(void)

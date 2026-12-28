@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read CR84 counters or request one allowlisted action on the local SE."""
+"""Read CR85 counters or request one allowlisted action on the local SE."""
 import argparse, getpass, http.client, ipaddress, json, time
 routes={'status':'','bt-start':'/bt/start','eth-on':'/eth/on','eth-off':'/eth/off',
         'usb-on':'/usb/on','usb-off':'/usb/off','trace-on':'/trace/on','trace-off':'/trace/off'}
@@ -34,7 +34,7 @@ def main():
     args=p.parse_args()
     if not 1<=args.samples<=60 or not any(args.host in ipaddress.ip_network(a)
            for a in ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16']):p.error('Use the SE LAN IPv4 address and 1 to 60 samples')
-    base='/cr84' if args.action=='floppy-trace' else '/cr70' if args.action in sched else '/cr49' if args.action in managed else '/cr47' if args.action in mount else '/cr46' if args.action in reads else '/cr45' if args.action in scan else '/cr44' if args.action in checks else '/cr41'
+    base='/cr85' if args.action=='floppy-trace' else '/cr70' if args.action in sched else '/cr49' if args.action in managed else '/cr47' if args.action in mount else '/cr46' if args.action in reads else '/cr45' if args.action in scan else '/cr44' if args.action in checks else '/cr41'
     token=getpass.getpass('Aurora68 remote token (hidden) ')
     if not token: p.error('Token required')
     for i in range(args.samples):
@@ -46,7 +46,7 @@ def main():
             response=conn.getresponse()
             if response.status!=200:raise SystemExit('HTTP '+str(response.status))
             data=json.loads(response.read(4096))
-            if data.get('kernel')!='CR84':raise SystemExit('Unexpected firmware response')
+            if data.get('kernel')!='CR85':raise SystemExit('Unexpected firmware response')
             if base=='/cr46':describe(data)
             print(json.dumps(data,indent=2 if args.samples==1 else None),flush=True)
         finally:conn.close()

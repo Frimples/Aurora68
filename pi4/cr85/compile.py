@@ -6,13 +6,13 @@ dst=Path.cwd()
 base=dst.parent
 b=base/'build'
 sim=len(sys.argv)>1 and sys.argv[1]=='sim'
-name='simcr84' if sim else 'cr84'
+name='simcr85' if sim else 'cr85'
 def run(args,cwd=b):
  sp.run(args,cwd=cwd,check=True)
 sources = sorted([*Path('src').rglob('*.h'), *Path('src').rglob('*.c')])
 digest = sp.check_output(['sha256sum', *sources])
 Path(name+'.inputs').write_bytes(digest)
-ident = '4579d615' if digest == Path('sources.sha256').read_bytes() else hashlib.sha256(digest).hexdigest()[:8]
+ident = 'a6788995' if digest == Path('sources.sha256').read_bytes() else hashlib.sha256(digest).hexdigest()[:8]
 link=shlex.split((b/'CMakeFiles/Emu68.elf.dir/link.txt').read_text())
 commands=json.load(open(b/'compile_commands.json'))
 from concurrent.futures import ThreadPoolExecutor
@@ -44,11 +44,17 @@ run(link)
 run(['aarch64-linux-gnu-objcopy','-O','binary',name+'.elf',name+'.img'],dst)
 run(['python3','isolation.py',name+'.elf'],dst)
 image=Path(name+'.img').read_bytes()
-assert (b'CR84 '+ident.encode()+b' ') in image
+assert (b'CR85 '+ident.encode()+b' ') in image
 assert (b'D23TEST' in image)==sim
-fw=bytes(map(int,Path('src/firmware42.h').read_text().split('{')[1].split('}')[0].strip().rstrip(',').split(',')))
-assert hashlib.sha256(fw).hexdigest()=='51c45e77ddad91a19e96dc8fb75295b2087c279940df2634b23baf71b6dea42c'
-assert image.count(fw)==1
+values = Path('src/firmware42.h').read_text().split('{')[1].split('}')[0].strip().rstrip(',')
+fw = bytes(map(int, values.split(','))) if values else b''
+assert not fw or hashlib.sha256(fw).hexdigest()=='51c45e77ddad91a19e96dc8fb75295b2087c279940df2634b23baf71b6dea42c'
+if fw:
+    assert image.count(fw) == 1
+else:
+    # The diagnostic string may remain, so check the actual ELF object size.
+    symbols = sp.check_output(['aarch64-linux-gnu-readelf', '-Ws', name+'.elf'], text=True)
+    assert all(int(line.split()[2], 0) == 0 for line in symbols.splitlines() if line.endswith(' fw42'))
 assert b'[BT43] manual nRTS' in image
 assert b'/cr47/mount/' in image and (b'SIM47' in image)==sim
 assert b'/cr46/floppy' in image and b'/cr46/scsi' in image and (b'SIM46' in image)==sim

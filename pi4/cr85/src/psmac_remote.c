@@ -1497,16 +1497,16 @@ static void handle(int c)
             if(!json70(b)){respond_json_error(h,503,"Busy","retry snapshot");return;}
             if(post){
                 W41(wanted70,a);
-                if(!json70(b))sprintf(b,"{\"kernel\":\"CR84\",\"requested\":%u}",a);
+                if(!json70(b))sprintf(b,"{\"kernel\":\"CR85\",\"requested\":%u}",a);
             }
             respond(h,200,"OK","application/json",b);return;
         }
     }
-    if(R41(pi) && get && (!__builtin_strcmp(path,"/cr84")||!__builtin_strcmp(path,"/cr83")||!__builtin_strcmp(path,"/cr82")||!__builtin_strcmp(path,"/cr81")||!__builtin_strcmp(path,"/cr80")||!__builtin_strcmp(path,"/cr79")||!__builtin_strcmp(path,"/cr78")||!__builtin_strcmp(path,"/cr77")) && !*q && !clen && !have){
+    if(R41(pi) && get && (!__builtin_strcmp(path,"/cr85")||!__builtin_strcmp(path,"/cr84")||!__builtin_strcmp(path,"/cr83")||!__builtin_strcmp(path,"/cr82")||!__builtin_strcmp(path,"/cr81")||!__builtin_strcmp(path,"/cr80")||!__builtin_strcmp(path,"/cr79")||!__builtin_strcmp(path,"/cr78")||!__builtin_strcmp(path,"/cr77")) && !*q && !clen && !have){
         char b[3072];
         unsigned first=__atomic_load_n(&d41.f77.first,__ATOMIC_ACQUIRE);
         unsigned watch=__atomic_load_n(&d41.f77.watch,__ATOMIC_ACQUIRE);
-        sprintf(b,"{\"kernel\":\"CR84\",\"scans84\":%u,\"late84\":%u,\"readyMax84\":%u,\"post84\":%u,\"pending84\":%u,\"seen84\":%u,\"priority83\":%u,\"yield83\":%u,\"gaps83\":%u,\"sum83\":%u,\"max83\":%u,\"over83\":%u,\"groups82\":%u,\"fields82\":%u,\"checks82\":%u,\"errors82\":%u,\"window82\":%u,\"batches81\":%u,\"extra81\":%u,\"cut81\":%u,\"eTicket\":%u,\"eState\":%u,\"eResult\":%u,\"pulses\":%u,\"removed\":%u,\"eFail\":%u,\"holdUs\":%u,\"acq\":%u,\"fifo\":%u,\"signal\":%u,\"lastErr\":%u,\"noMark\":%u,\"partial\":%u,\"stopAt\":%u,\"stopHs\":%u,\"stopErr\":%u,\"stopUs\":%u,\"wrongMark\":%u,\"markByte\":%u,\"markUs\":%u,\"peakUs\":%u,\"fieldUs\":%u,\"pairs\":%u,\"armUs\":%u,\"maxArmUs\":%u,\"budgetUs\":%u,\"lateA1\":%u,\"noRoom\":%u,\"finalFault\":%u,\"shortField\":%u,\"idCrc\":%u,\"dataCrc\":%u,\"hwCrc\":%u,\"hd\":%u,\"drive\":%u,\"density\":%u,\"enters\":%u,\"mfmRead\":%u,\"crcBad\":%u,\"skips\":%u,\"tags\":%u,\"seq\":%u,\"chunk\":%u,\"phase\":%u,\"track\":%u,\"side\":%u,\"sector\":%u,\"progress\":%u,\"lock\":%u,\"timeout\":%u,\"cancelled\":%u,\"flush\":%u,\"eject\":%u,\"unsafe\":%u,\"busy\":%u,\"first\":%u,\"failedLba\":%u,\"failedTrack\":%u,\"failedSide\":%u,\"failedSector\":%u,\"failedPhase\":%u,\"failedEpoch\":%u,\"watch\":%u,\"watchPc\":%u,\"watchOp\":%u,\"watchBus\":%u,\"watchSvc\":%u,\"watchLba\":%u,\"watchReq\":%u,\"watchDone\":%u,\"watchPhase\":%u,\"sc.req\":%u,\"sc.done\":%u,\"sc.lba\":%u,\"st.job\":%u,\"st.epoch\":%u,\"st.attached\":%u,\"st.ejected\":%u,\"fdReq\":%u,\"fdDone\":%u,\"fd.result\":%u}\n",
+        sprintf(b,"{\"kernel\":\"CR85\",\"scans84\":%u,\"late84\":%u,\"readyMax84\":%u,\"post84\":%u,\"pending84\":%u,\"seen84\":%u,\"priority83\":%u,\"yield83\":%u,\"gaps83\":%u,\"sum83\":%u,\"max83\":%u,\"over83\":%u,\"groups82\":%u,\"fields82\":%u,\"checks82\":%u,\"errors82\":%u,\"window82\":%u,\"batches81\":%u,\"extra81\":%u,\"cut81\":%u,\"eTicket\":%u,\"eState\":%u,\"eResult\":%u,\"pulses\":%u,\"removed\":%u,\"eFail\":%u,\"holdUs\":%u,\"acq\":%u,\"fifo\":%u,\"signal\":%u,\"lastErr\":%u,\"noMark\":%u,\"partial\":%u,\"stopAt\":%u,\"stopHs\":%u,\"stopErr\":%u,\"stopUs\":%u,\"wrongMark\":%u,\"markByte\":%u,\"markUs\":%u,\"peakUs\":%u,\"fieldUs\":%u,\"pairs\":%u,\"armUs\":%u,\"maxArmUs\":%u,\"budgetUs\":%u,\"lateA1\":%u,\"noRoom\":%u,\"finalFault\":%u,\"shortField\":%u,\"idCrc\":%u,\"dataCrc\":%u,\"hwCrc\":%u,\"hd\":%u,\"drive\":%u,\"density\":%u,\"enters\":%u,\"mfmRead\":%u,\"crcBad\":%u,\"skips\":%u,\"tags\":%u,\"seq\":%u,\"chunk\":%u,\"phase\":%u,\"track\":%u,\"side\":%u,\"sector\":%u,\"progress\":%u,\"lock\":%u,\"timeout\":%u,\"cancelled\":%u,\"flush\":%u,\"eject\":%u,\"unsafe\":%u,\"busy\":%u,\"first\":%u,\"failedLba\":%u,\"failedTrack\":%u,\"failedSide\":%u,\"failedSector\":%u,\"failedPhase\":%u,\"failedEpoch\":%u,\"watch\":%u,\"watchPc\":%u,\"watchOp\":%u,\"watchBus\":%u,\"watchSvc\":%u,\"watchLba\":%u,\"watchReq\":%u,\"watchDone\":%u,\"watchPhase\":%u,\"sc.req\":%u,\"sc.done\":%u,\"sc.lba\":%u,\"st.job\":%u,\"st.epoch\":%u,\"st.attached\":%u,\"st.ejected\":%u,\"fdReq\":%u,\"fdDone\":%u,\"fd.result\":%u}\n",
             R41(scans84),R41(late84),R41(readyMax84),R41(post84),R41(pending84),R41(seen84),
             R41(priority83),R41(yield83),R41(gaps83),R41(sum83),R41(max83),R41(over83),
             R41(f77.groups82),R41(f77.fields82),R41(f77.checks82),R41(f77.errors82),R41(f77.window82),
@@ -1966,10 +1966,10 @@ static void simrequest41(void){
     unsigned g=request41("POST","/cr41/trace/on",1),i=request41("POST","/cr41/bt/start",1);
     unsigned j=request41("GET","/cr41",1);
     token_len=0;__builtin_memset(token,0,sizeof token);
-    kprintf("[CR84] HTTP auth=%u start=%u getMutation=%u usb=%u pause=%u quiet=%u resume=%u bt=%u get=%u\n",a,b,c,d,e,f,g,i,j);
+    kprintf("[CR85] HTTP auth=%u start=%u getMutation=%u usb=%u pause=%u quiet=%u resume=%u bt=%u get=%u\n",a,b,c,d,e,f,g,i,j);
     step=1;
  }else if(R41(online)&&R41(bt)==3&&R41(tx)&&R41(rx)&&R41(blocks)>64){
-    char b[1200];json41(b);kprintf("[CR84] snapshot %s",b);step=2;
+    char b[1200];json41(b);kprintf("[CR85] snapshot %s",b);step=2;
  }
 }
 #endif

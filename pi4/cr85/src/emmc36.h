@@ -321,7 +321,7 @@ static int emmc_read(uint32_t lba, uint8_t *buf)
     return 0;
 }
 
-// Only the bounded work disk path can program verified sectors.
+// The verified image path and the serialized boot log are separate capabilities.
 #define EMMC_WRITE_FOUNDATION 1
 static int emmc_write_pending, emmc_write_data_done;
 static uint32_t emmc_write_started;
@@ -329,8 +329,9 @@ static uint32_t emmc_write_started;
 static int __attribute__((used)) emmc_write_start(uint64_t lba, const uint8_t *buf,
                                                   uint32_t bytes, uint64_t media_sectors)
 {
-    if (!allow36(lba) || !emmc_selected || !psmac_pi4b_sd_identity(psmac_board_cached_revision()) ||
-        !psmac_card_pi4_opted_in() || sd.state != 1 || sd.ro || emmc_write_pending ||
+    int volume=allow36(lba) && emmc_selected && psmac_card_pi4_opted_in() && !sd.ro;
+    if ((!volume && !allow_log85(lba)) || !psmac_pi4b_sd_identity(psmac_board_cached_revision()) ||
+        sd.state != 1 || emmc_write_pending ||
         !sd.rca || sd.rca > 0xffffu || (sd.ccs != 0 && sd.ccs != 1) ||
         !buf || bytes != 512 || !media_sectors || lba >= media_sectors ||
         media_sectors > 0x100000000ull || lba > UINT32_MAX || (!sd.ccs && lba > 0x7fffffu)) {

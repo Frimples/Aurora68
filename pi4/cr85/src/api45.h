@@ -19,7 +19,7 @@ static int action45(const char *path){
 }
 static void json45(char *b){
     unsigned done=__atomic_load_n(&d41.scanDone,__ATOMIC_ACQUIRE);
-    sprintf(b,"{\"kernel\":\"CR84\",\"request\":%u,\"done\":%u,\"fault\":%u,\"result\":%u,"
+    sprintf(b,"{\"kernel\":\"CR85\",\"request\":%u,\"done\":%u,\"fault\":%u,\"result\":%u,"
         "\"state\":%u,\"id\":%u,\"opcode\":%u,\"bus\":%u,\"registerReads\":%u,\"registerWrites\":%u,"
         "\"us\":%u,\"selected\":%u,\"identified\":%u,\"capacity\":%u,\"targets\":[",
         R41(scanReq),done,DGET(dbus.fault),R41(scanResult),R41(scanState),R41(scanId),R41(scanOp),

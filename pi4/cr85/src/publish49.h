@@ -34,7 +34,7 @@ static void publish49(void){
         }
         if(b->writable){b->name[8]='W';}
         W41(st.blocked,R41(st.blocked)&~bit);live|=bit;
-        kprintf("[CR84] token=%u unit=%d first=%u blocks=%u generation=%u rw=%u\n",token,slot,b->first,b->blocks,gen,b->writable);
+        kprintf("[CR85] token=%u unit=%d first=%u blocks=%u generation=%u rw=%u\n",token,slot,b->first,b->blocks,gen,b->writable);
     }
     if(!(live&127))W41(sc.active,0);
     blk_publish();

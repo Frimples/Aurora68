@@ -11,6 +11,7 @@ static int psmac_pi4b_sd_identity(uint32_t rev){return (rev&0x80fff0u)==0x803110
 static int psmac_card_pi4_opted_in(void){return first37<3;}
 #define psmac_board_cached_revision psmac_board_revision
 #define sd medium36
+static int allow_log85(uint64_t);
 #include "emmc36.h"
 #undef sd
 #undef psmac_board_cached_revision
@@ -76,7 +77,7 @@ static void start36(void){
         kprintf("[SD37] refusing mixed RAM or SCSI and direct boot\n");return;
     }
     emmc_selected=1;medium36.ro=1;
-    int err=emmc_init();
+    int err=medium36.state==1 ? 0 : emmc_init();
     if(err){kprintf("[SD37] init %s rc=%d irq=%08x\n",card_first_failure.stage?card_first_failure.stage:"?",err,medium36.last_hsts);return;}
     medium36.state=1;
     err=bind37();

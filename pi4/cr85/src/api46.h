@@ -18,7 +18,7 @@ static int action46(const char *path){
 static void json46(char *b){
     unsigned fd=__atomic_load_n(&d41.fdDone,__ATOMIC_ACQUIRE);
     unsigned sd=__atomic_load_n(&d41.scanDone,__ATOMIC_ACQUIRE);
-    sprintf(b,"{\"kernel\":\"CR84\",\"fault\":%u,\"floppy\":{\"request\":%u,\"done\":%u,\"result\":%u,\"us\":%u,"
+    sprintf(b,"{\"kernel\":\"CR85\",\"fault\":%u,\"floppy\":{\"request\":%u,\"done\":%u,\"result\":%u,\"us\":%u,"
         "\"reads\":%u,\"nibbles\":%u,\"motor\":%u,\"mode\":%u,\"marks\":%u,\"headers\":%u,\"attempts\":%u,"
         "\"bad\":%u,\"track\":%u,\"side\":%u,\"sector\":%u,\"format\":%u,\"signature\":%u,\"crc32\":%u},"
         "\"scsi\":{\"request\":%u,\"done\":%u,\"result\":%u,\"readRequest\":%u,\"capacity\":%u,\"targets\":[",
