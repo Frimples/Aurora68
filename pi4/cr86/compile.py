@@ -6,13 +6,13 @@ dst=Path.cwd()
 base=dst.parent
 b=base/'build'
 sim=len(sys.argv)>1 and sys.argv[1]=='sim'
-name='simcr85' if sim else 'cr85'
+name='simcr86' if sim else 'cr86'
 def run(args,cwd=b):
  sp.run(args,cwd=cwd,check=True)
 sources = sorted([*Path('src').rglob('*.h'), *Path('src').rglob('*.c')])
 digest = sp.check_output(['sha256sum', *sources])
 Path(name+'.inputs').write_bytes(digest)
-ident = 'a6788995' if digest == Path('sources.sha256').read_bytes() else hashlib.sha256(digest).hexdigest()[:8]
+ident = '4355bbdb' if digest == Path('sources.sha256').read_bytes() else hashlib.sha256(digest).hexdigest()[:8]
 link=shlex.split((b/'CMakeFiles/Emu68.elf.dir/link.txt').read_text())
 commands=json.load(open(b/'compile_commands.json'))
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +44,7 @@ run(link)
 run(['aarch64-linux-gnu-objcopy','-O','binary',name+'.elf',name+'.img'],dst)
 run(['python3','isolation.py',name+'.elf'],dst)
 image=Path(name+'.img').read_bytes()
-assert (b'CR85 '+ident.encode()+b' ') in image
+assert (b'CR86 '+ident.encode()+b' ') in image
 assert (b'D23TEST' in image)==sim
 values = Path('src/firmware42.h').read_text().split('{')[1].split('}')[0].strip().rstrip(',')
 fw = bytes(map(int, values.split(','))) if values else b''
@@ -61,8 +61,8 @@ assert b'/cr46/floppy' in image and b'/cr46/scsi' in image and (b'SIM46' in imag
 assert b'/cr45/scan' in image and (b'SIM45' in image)==sim
 assert (b'SIM44' in image)==sim
 assert b'/cr44/floppy/on' in image and b'/cr44/scsi/on' in image
-assert (b'SIM RTS43' in image)==sim
-assert (b'SIM HCI42' in image)==sim
+assert (b'SIM RTS43' in image)==(sim and bool(fw))
+assert (b'SIM HCI42' in image)==(sim and bool(fw))
 assert b'[BUF54]' in image
 assert b'[LIVE] fixture' not in image
 print(name,ident,hashlib.sha256(image).hexdigest())

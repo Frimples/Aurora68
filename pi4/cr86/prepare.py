@@ -29,7 +29,7 @@ cm = k / "emu68" / "CMakeLists.txt"
 s = cm.read_text().replace("get_verstring(VERSTRING)", 'set(VERSTRING "$VER: Emu68 1.1.0-beta.2 (13.12.2026) git:a54e8b0,dirty")')
 s = s.replace("get_git_sha(GIT_SHA)", "set(GIT_SHA a54e8b095a4f37b9d12f4ef853ca81b4cef63078)")
 cm.write_text(s.replace("download_raspi_firmware()", "# kernel-only build"))
-dest = out / "cr85"
+dest = out / "cr86"
 shutil.copytree(here / "src", dest / "src")
 for name in ("compile.py", "sources.sha256", "isolation.py"):
     shutil.copyfile(here / name, dest / name)

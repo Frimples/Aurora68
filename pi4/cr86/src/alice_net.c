@@ -3136,7 +3136,7 @@ void alice_net_poll(void)
         if(bt41!=R41(bt)){
             W41(bt,bt41);I41(btchanges);
             if(bt41==AN_BT_FAILED)I41(btfail);
-            kprintf("[CR85] Bluetooth state=%u\n",bt41);
+            kprintf("[CR86] Bluetooth state=%u\n",bt41);
         }
         W41(eth,E.state);W41(disabled,E.disabled);W41(link,eth41->link);W41(speed,eth41->speed_mbps);
         W41(rx,eth41->rx_pkts);W41(tx,eth41->tx_pkts);W41(loss,eth41->rx_drop+eth41->tx_err);
@@ -3158,8 +3158,8 @@ void alice_net_poll(void)
             int ok=(rx->len==60 && E.tprod==1 && eth41->rx_head==1);
             for(unsigned i=0;i<60;i++)if(rx->data[i]!=i+2)ok=0;
             eth41->rx_tail=eth41->rx_head;eth41->rx_on=0;
-            if(ok)kprintf("[CR85] SIM GENET TX RX 60 bytes passed\n");
-            kprintf("[CR85] SIM GENET link/off/restart 1000 passed\n");
+            if(ok)kprintf("[CR86] SIM GENET TX RX 60 bytes passed\n");
+            kprintf("[CR86] SIM GENET link/off/restart 1000 passed\n");
         }
 #endif
     }                                     /* the Ethernet: a state machine, never waits */

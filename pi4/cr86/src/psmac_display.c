@@ -919,7 +919,7 @@ void psmac_display_report(void)
     #include "native_id.h"
     extern char live_status(void);
     extern unsigned live_metric(unsigned);
-    static const char badge[] = "CR85 " D23_ID " ";
+    static const char badge[] = "CR86 " D23_ID " ";
     kprintf("[SE07] %s%c T%08x L%08x M%08x W%08x\n", badge, live_status(),
             live_metric(0), live_metric(1), live_metric(2), live_metric(3));
     extern void wt29_report(void);

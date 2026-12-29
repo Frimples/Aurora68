@@ -17,7 +17,7 @@ static int json70(char *b){
         if(seq==R41(seq70))break;
     }
     if(n==4)return 0;
-    sprintf(b,"{\"kernel\":\"CR85\",\"supported\":%u,\"requested\":%u,\"active\":%u,\"inflight\":%u,\"changes\":%u,\"seq\":%u",
+    sprintf(b,"{\"kernel\":\"CR86\",\"supported\":%u,\"requested\":%u,\"active\":%u,\"inflight\":%u,\"changes\":%u,\"seq\":%u",
         support70(),R41(wanted70),R41(mode70),R41(inflight70),R41(changes70),seq);
     char *p=b;while(*p)p++;
     for(unsigned m=0;m<2;m++){

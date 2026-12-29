@@ -57,7 +57,7 @@ static void insert49(int in){
     if(in<0 || (unsigned)in==R41(st.present))return;
     invalidate49();W41(f77.lock,0);W41(st.present,in);
     __atomic_fetch_and(&d41.st.ejected,127u,__ATOMIC_RELEASE);
-    kprintf("[CR85] external media=%d epoch=%u\n",in,R41(st.epoch));
+    kprintf("[CR86] external media=%d epoch=%u\n",in,R41(st.epoch));
 }
 static void start49(unsigned l,unsigned job){
     unsigned t,h,s,heads=job?R41(st.sides):1;
@@ -161,7 +161,7 @@ static void end49(void){
         }
         else{
             desired49(R41(st.desired)|128);
-            kprintf("[CR85] disk ready sides=%u signature=%x\n",R41(st.sides),R41(fd.signature));
+            kprintf("[CR86] disk ready sides=%u signature=%x\n",R41(st.sides),R41(fd.signature));
         }
     }else{
         goal49.known=0;
@@ -235,7 +235,7 @@ static void storage49(void){
                n>=3 && a<=end && n-1<=end-a)mask|=1u<<i;
         }
         desired49((R41(st.desired)&128)|mask);
-        kprintf("[CR85] scan result=%u targets=%x\n",R41(scanResult),mask);
+        kprintf("[CR86] scan result=%u targets=%x\n",R41(scanResult),mask);
         media49.scanning=0;I41(st.scans);
     }
     unsigned req=__atomic_load_n(&d41.sc.req,__ATOMIC_ACQUIRE);

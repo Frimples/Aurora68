@@ -10,6 +10,6 @@ cmake -S kernel/emu68 -B build -G 'Unix Makefiles' \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/kernel/emu68/toolchains/aarch64-linux-gnu-13.cmake" \
   -DTARGET=raspi64 -DVARIANT=psmac -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 6
-# PiNet reports the CR85 overlay date, separately from the base build.
+# PiNet reports the CR86 overlay date, separately from the base build.
 export SOURCE_DATE_EPOCH=1798416000
-python3 cr85/compile.py
+python3 cr86/compile.py

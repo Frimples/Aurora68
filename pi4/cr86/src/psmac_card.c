@@ -935,7 +935,7 @@ static void logf_step(void)
             if(sd85){
                 extern int slot_ready85(void),psmac_image_count(void);
                 char line[180];
-                sprintf(line,"[SD85] CR85 " D23_ID " slot9=%s mode=%s FAT%d disks=%d interval=%u s\n",
+                sprintf(line,"[SD85] CR86 " D23_ID " slot9=%s mode=%s FAT%d disks=%d interval=%u s\n",
                         slot_ready85()?"present":"missing", pinned85?"pinned":"discovery-locked",
                         fs.fat32?32:16,psmac_image_count(),logsave_s);
                 for(unsigned k=0;line[k];k++)logf_buf[h++]=(uint8_t)line[k];
@@ -1314,7 +1314,7 @@ static uint32_t cache_mb_wanted(void)
     if (v > 128) v = 128;
     return v;
 }
-static int image_take_card(const char *name, const struct cfile *f, const char *why);
+static int image_take_card(const char *name, const struct cfile *f, const char *why, int kind);
 static int image_take(const char *name, const struct cfile *f)
 {
     extern int psmac_board_solo;
@@ -1325,22 +1325,22 @@ static int image_take(const char *name, const struct cfile *f)
     if(sd85){
         int kind=kind85(f->clus,f->size);
         if(!kind)return 0;
-        return image_take_card(name,f,kind==2?"SD85 partitioned":"SD85 flat");
+        return image_take_card(name,f,kind==2?"SD85 partitioned":"SD85 flat",kind);
     }
     int mode = image_mode();
     uint32_t left = memory_left_mb(), mb = (f->size + (1u << 20) - 1) >> 20;
-    if (mode == 1) return image_take_card(name, f, "mac.imagemode=card");
+    if (mode == 1) return image_take_card(name, f, "mac.imagemode=card",0);
     if (mode == 2 && (mb > IMG_RAM_AUTO_MB || mb + cache_mb_wanted() > left)) {
         static char why[96];
         if (mb > IMG_RAM_AUTO_MB) sprintf(why, "larger than %u MB, mac.imagemode=auto", IMG_RAM_AUTO_MB);
         else sprintf(why, "%u MB of memory left for disk images, mac.imagemode=auto", left);
-        return image_take_card(name, f, why);
+        return image_take_card(name, f, why,0);
     }
     uint8_t *ram = take_memory(f->size);
     if (!ram) {
         kprintf("[CARD] MEMORY: %s (%u MB) is larger than the memory the Pi has left (%u MB for disk images): served from the card "
                 "instead (mac.imagemode=ram asked for memory; the Mac has %u MB)\n", name, f->size >> 20, left, psmac_mac_ram_mb());
-        return image_take_card(name, f, "it does not fit in memory");
+        return image_take_card(name, f, "it does not fit in memory",0);
     }
     struct img *m = img_new(name, ram, f->size);
     if (!m) return 0;
@@ -2005,7 +2005,12 @@ static int card_extents(const char *name, const struct cfile *f, struct ext **ou
     *out = k > 0 ? ext : 0;
     return k;
 }
-static int image_take_card(const char *name, const struct cfile *f, const char *why)
+#include "apm86.h"
+static int read_apm86(int handle,uint32_t block,uint8_t *dst)
+{
+    return psmac_card_img_io(handle,0,block,1,dst,1)==1;
+}
+static int image_take_card(const char *name, const struct cfile *f, const char *why, int kind)
 {
     extern int psmac_board_solo;
     if (!cache_init()) { kprintf("[CARD] %s: not offered (no cache)\n", name); return 0; }
@@ -2024,12 +2029,32 @@ static int image_take_card(const char *name, const struct cfile *f, const char *
     psmac_boot_mark("card: disk image %s found (%u MB), served from the card", name, f->size >> 20);
     extern void psmac_image_add_card(const char *, int, uint32_t, int); extern int psmac_image_count(void), psmac_image_is_scsi(int);
     extern void psmac_mbox_add_card_disk(const char *, int, uint32_t, int);
-    if(sd85 && name_eq(why,"SD85 flat") && !(psmac_option("mac.boot") && psmac_option("mac.boot")[0]=='s')
-       && !(psmac_option("mac.disks") && psmac_option("mac.disks")[0]=='s')){
-        extern void psmac_image_register37(const char *,int,uint32_t);
-        psmac_image_register37(m->name,h,f->size/512u);
-        psmac_mbox_add_card_disk(m->name,h,f->size/512u,0);
-        return 1;
+    if(sd85){
+        const char *boot=psmac_option("mac.boot"), *disks=psmac_option("mac.disks");
+        int force=(boot && boot[0]=='s') || (disks && disks[0]=='s');
+        uint32_t blocks=f->size/512u;
+        struct part86 vol={0};
+        int how=R86_DISK;
+        if(!force && kind==2)
+            how=scan86(read_apm86,h,blocks,boot && boot[0]=='i',&vol);
+        if(!force && (kind!=2 || how==R86_VOLUME)){
+            extern void psmac_image_register37(const char *,int,uint32_t);
+            extern void psmac_mbox_hfs86(const char *,int,uint32_t,uint32_t);
+            if(how==R86_VOLUME){
+                kprintf("[SD86] %s: PiDisk Apple_HFS first=%u blocks=%u LK=%d locked\n",
+                        m->name,vol.start,vol.count,vol.boot);
+                psmac_image_register37(m->name,h,vol.count);
+                psmac_mbox_hfs86(m->name,h,vol.start,vol.count);
+            }else{
+                kprintf("[SD86] %s: PiDisk flat blocks=%u locked\n",m->name,blocks);
+                psmac_image_register37(m->name,h,blocks);
+                psmac_mbox_add_card_disk(m->name,h,blocks,0);
+            }
+            return 1;
+        }
+        if(how==R86_BAD){kprintf("[SD86] %s: skipped, invalid APM or I/O error\n",m->name);return 1;}
+        kprintf("[SD86] %s: whole disk (%s)\n",m->name,force?"SCSI requested":
+                how==R86_DRIVER?"driver descriptor":"no classic HFS");
     }
     if (psmac_board_solo) psmac_image_add_card(m->name, h, f->size, m->ok);          /* the first is SCSI ID 0 */
     if (!psmac_board_solo || !psmac_image_is_scsi(psmac_image_count() - 1)) psmac_mbox_add_card_disk(m->name, h, f->size / 512u, m->ok);
@@ -2439,7 +2464,7 @@ static void card_start(void)
         }
         logsave_last=ms();
         extern int psmac_image_count(void);
-        kprintf("[SD85] CR85 " D23_ID "\n");
+        kprintf("[SD85] CR86 " D23_ID "\n");
         kprintf("[SD85] %s FAT%d images=%d log=%s interval=%u\n",pinned85?"pinned":"discovery (locked)",fs.fat32?32:16,psmac_image_count(),save85?"boot":"off",logsave_s);
         if(save85){logf_req=3;__atomic_store_n(&logf_state,1,__ATOMIC_RELEASE);}
         return;

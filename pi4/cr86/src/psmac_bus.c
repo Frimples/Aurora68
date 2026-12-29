@@ -1920,10 +1920,10 @@ static void driver49(uint8_t *top,unsigned bytes){
             match=p;
         }
     }
-    if(!match){kprintf("[CR85] unknown PiDisk, retaining 4 units\n");return;}
+    if(!match){kprintf("[CR86] unknown PiDisk, retaining 4 units\n");return;}
     for(unsigned i=0;i<sizeof diff49/sizeof diff49[0];i++)match[diff49[i].offset]=diff49[i].value;
     declrom_crc(top);slots49=12;
-    kprintf("[CR85] PiDisk 12 units in RAM\n");
+    kprintf("[CR86] PiDisk 12 units in RAM\n");
 }
 static int declrom_aux_reach;                  /* A/UX's tables are on: slot $A's modes outside its own megabyte leave the list (docs/26) */
 static int declrom_resize(uint8_t *top, uint8_t rid, uint32_t slot, uint32_t w, uint32_t h, uint32_t win_mac, uint32_t win_size, int one_bit_only)

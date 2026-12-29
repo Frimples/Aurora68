@@ -12,7 +12,7 @@ static int action41(const char *path){
  return 1;
 }
 static void json41(char *b){
- sprintf(b,"{\"kernel\":\"CR85\",\"trace\":%u,\"usb\":{\"controller\":%u,\"keyboards\":%u,\"mice\":%u,\"drops\":%u,"
+ sprintf(b,"{\"kernel\":\"CR86\",\"trace\":%u,\"usb\":{\"controller\":%u,\"keyboards\":%u,\"mice\":%u,\"drops\":%u,"
  "\"allowNew\":%u,\"readOnly\":%s,\"devices\":%u,\"volumes\":%u,\"commands\":%u,\"blocksRead\":%u,\"errors\":%u,\"lastCC\":%u},"
  "\"genet\":{\"state\":%u,\"bootOff\":%u,\"pending\":%u,\"link\":%u,\"mbps\":%u,\"rx\":%u,\"tx\":%u,\"errors\":%u},"
  "\"bluetooth\":{\"state\":%u,\"transitions\":%u,\"failures\":%u,\"requested\":%u,\"phase\":%u,\"uart\":%u,\"fwBytes\":%u,\"retry\":%u,\"versionRetries\":%u},"

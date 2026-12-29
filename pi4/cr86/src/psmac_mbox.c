@@ -193,7 +193,7 @@ void psmac_mbox_add_disk(const char *name, uint8_t *data, uint32_t blocks)
 }
 /* a disk image served from the card as the Mac asks (psmac_card.c, 24 November 2026; core 3: this core, in the
    card's pass): its blocks never in memory as a whole, so the partition map is read through the card's cache */
-void psmac_mbox_add_card_disk(const char *name, int handle, uint32_t blocks, int writable)
+static void add_card86(const char *name,int handle,uint32_t blocks,int writable,uint32_t offset,int mapped)
 {
     if (nbdev >= PSMB_MAX_BLKDEV) { kprintf("[PSMAC:DISK] %s: all %d PiDisk units are in use: the Mac is not told about it\n", name, PSMB_MAX_BLKDEV); return; }
     extern int psmac_card_img_io(int, int, uint32_t, uint32_t, void *, int);
@@ -201,11 +201,23 @@ void psmac_mbox_add_card_disk(const char *name, int handle, uint32_t blocks, int
     *b = (struct blkdev){ 0 };
     b->fd = -1; b->blocks = blocks; b->writable = writable; b->card = handle + 1;
     int k = 0; while (name[k] && k < 47) { b->name[k] = name[k]; k++; } b->name[k] = 0;
-    uint32_t have = blocks < 64 ? blocks : 64, st, ct;
-    if (have && psmac_card_img_io(handle, 0, 0, have, sector_buf, 1) == (int)have && apm_hfs(sector_buf, have, blocks, &st, &ct)) { b->first = st; b->blocks = ct; }
+    if(mapped)b->first=offset;
+    else {
+        uint32_t have = blocks < 64 ? blocks : 64, st, ct;
+        if (have && psmac_card_img_io(handle, 0, 0, have, sector_buf, 1) == (int)have && apm_hfs(sector_buf, have, blocks, &st, &ct)) { b->first = st; b->blocks = ct; }
+    }
     nbdev++; nimg++;
     blk_publish();
     kprintf("[PSMAC:MBOX] block%d: %s, %u blocks (%u MiB), served from the card%s\n", nbdev - 1, name, b->blocks, b->blocks / 2048, writable ? "" : ", locked");
+}
+void psmac_mbox_add_card_disk(const char *name, int handle, uint32_t blocks, int writable)
+{
+    add_card86(name,handle,blocks,writable,0,0);
+}
+/* CR86: never re-scan a verified subrange as a whole disk. */
+void psmac_mbox_hfs86(const char *name,int handle,uint32_t first,uint32_t count)
+{
+    add_card86(name,handle,count,0,first,1);
 }
 /* the card's exchange folder, once psmac_card.c has made its HFS volume (core 3: this core). Not one of the
    card's images, so not a startup disk; a fixed disk, locked */
