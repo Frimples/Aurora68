@@ -2,19 +2,21 @@
 
 ## Frimples Raspberry Pi 4 build
 
-**[Download the CR85 binary ZIP](https://github.com/Frimples/Aurora68/releases/download/cr85/Aurora68-Pi4-CR85.zip)** | [HDMI-only Solo guide](https://github.com/Frimples/Aurora68/blob/cr85/pi4/cr85/SOLO.md) | [SE upgrade, source and tests](https://github.com/Frimples/Aurora68/tree/cr85/pi4/cr85) | [Release notes](https://github.com/Frimples/Aurora68/releases/tag/cr85)
+**[Download the CR86 binary ZIP](https://github.com/Frimples/Aurora68/releases/download/cr86/Aurora68-Pi4-CR86.zip)** | [HDMI-only Solo guide](https://github.com/Frimples/Aurora68/blob/cr86/pi4/cr86/SOLO.md) | [SE upgrade, source and tests](https://github.com/Frimples/Aurora68/tree/cr86/pi4/cr86) | [Release notes](https://github.com/Frimples/Aurora68/releases/tag/cr86)
 
-CR85 is an experimental Pi 4B upgrade for an existing Aurora68 card. It discovers declaration ROMs and Macintosh disk images on the boot partition and saves a startup log. Automatically discovered disks open read-only. Existing PiStorm direct-drive configurations keep their write settings. Emulator tested. Physical confirmation is pending.
+CR86 is a Pi 4B test build for existing Aurora68 cards. It fixes a flashing floppy reproduced in Solo mode when a bootable System volume sits inside an Apple partition map without a disk driver. PiDisk can now boot that HFS volume directly. Automatic discovery opens disk images read-only. Existing direct mappings keep their write settings. Tested in QEMU. Physical confirmation is pending.
+
+The main `cr86.img` (4355bbdb) includes BCM4345C0 Bluetooth firmware. Start with wired input and follow the [Bluetooth keyboard and mouse guide](https://github.com/Frimples/Aurora68/blob/cr86/pi4/cr86/BLUETOOTH.md) after reaching Finder. The ZIP also includes an optional external-firmware build.
 
 ### Pi 4B with HDMI only
 
-Start with a copy of a working Aurora68 card. Back up the boot settings and any existing declaration ROM. Copy `cr85.img` and `aurora68.declrom` from the binary ZIP to the boot partition root. Keep your own ROM, container and bootable System image. Select `kernel=cr85.img` in `config.txt`. For Solo mode, put this on one line in `cmdline.txt`.
+Work on a copy of the card. Back up your settings and declaration ROM. Extract the ZIP, copy `cr86.img` and `aurora68.declrom` to the boot partition root and select `kernel=cr86.img` in the active Pi 4 section of `config.txt`. Keep your own ROM, container, HDMI settings and one bootable System image. Use this single line in `cmdline.txt` for the first test.
 
 ```text
 enable_cache debug mac.board=solo mac.console=boot mac.hdmi=mirror mac.logsave=10
 ```
 
-HDMI shows the only Mac desktop. No CRT or PiStorm is needed. Check `aurora68.log` if startup stalls. For a physical SE with SE-10, keep its existing command line, container and disk mappings. [CR84 remains available](https://github.com/Frimples/Aurora68/releases/tag/cr84).
+Use a USB keyboard and mouse. HDMI shows the Mac desktop. If startup stalls, save `aurora68.log` before the next boot and check the `[SD86]` line. See the [Solo guide](https://github.com/Frimples/Aurora68/blob/cr86/pi4/cr86/SOLO.md) for a second test using `mac.boot=image`. Physical SE users should keep their existing command line, disk mappings and SE-10 firmware. [CR85 remains available](https://github.com/Frimples/Aurora68/releases/tag/cr85).
 
 ## Upstream Aurora68
 
