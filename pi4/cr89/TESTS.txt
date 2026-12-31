@@ -1,0 +1,73 @@
+Aurora68 CR89 | Pi 4B | emulation report
+========================================
+Source baseline: crt88 with the existing SE-10 protocol. No CPLD change.
+Release kernel: cr89.img, ID ae0a2294, 7610400 bytes
+Model build: simcr89.img, ID b903c4c5. Do not install the model.
+Both builds passed the input hash checks and the linked GPIO entry-point audit.
+
+Scope
+-----
+QEMU Pi 4B with a 1 GB memory profile and disposable FAT32 card files.
+System 7.1 and Apps use the existing single-display container. Audio and
+Wi-Fi were off in the tests. Solo uses the release kernel and the lab's
+Pi 4 SD controller model. SE uses a separately compiled model with simulated
+PiStorm, ROM, VIA and ADB responses. Real bus timing, electrical compatibility,
+an individual user's ADB devices and actual SD media remain untested.
+No hardware, original SD media, source disk images or firmware were changed.
+
+The SE input test injected Shift down/up and one mouse delta. The guest
+consumed both key events and the motion without queue drops. The ROM test
+checks the SE 256 KiB checksum, 512 ROM rereads and 512 RAM read pairs.
+Both diagnostic results were read back from the virtual SD log. Fault 7
+was injected deliberately to verify the guest was held on a bad checksum.
+An earlier SE development run under simultaneous compilation and virtual
+machines stopped on ADB Talk fault 8. It did not recur in an isolated
+repeat or the final isolated input run. Its cause remains unconfirmed.
+The deadlines were not relaxed.
+
+The disk tests exercise actual guest metadata writes with sector readback.
+The repeat test boots a copy of the previously written virtual card. This
+does not simulate safe shutdown, exhaustive file copies or power loss.
+The Pi 3 smoke test uses raspi3b. The Zero 2 W uses its DTB with the 512 MiB
+raspi3ap surrogate. Both are compared with CR88 up to guest PiVideo open.
+This does not certify peripherals, full Finder boots or PowerPC on those boards.
+
+The last counters on the SE input run and the Solo flat, partitioned and
+repeat boots showed zero CARD errors and one aggregate PSMAC mailbox error
+each. The archived CR87 SE test also showed one. These counters do not
+identify the command, so its cause is unresolved. No failed sector readback
+was seen. The shared mailbox counter is distinct from SD error reporting.
+
+Test names
+----------
+input, physical, inject, fixed and moved use the SE model. Fixed uses the
+original matching sectors. Moved supplies those same sectors on a new layout.
+Flat, apple, bad, overlap, ro, maplock, mapoverlap and repeat use Solo.
+Bad has a secondary FAT mismatch. Overlap contains a shared cluster chain.
+Maplock lacks partition write permission. Mapoverlap has intersecting ranges.
+
+Assertions
+----------
+PASS input CPLD handshake=OK clock_regs=match, extents=2, SYSTEM71.DSK verified=1 sector=2, A68APPS.DSK verified=1 sector=2, the Finder is running, guest_k_m=2/1 overflow_k_m=0/0
+PASS sector changed on simulated SD 676858
+PASS sector changed on simulated SD 18714
+PASS physical PASS stage=complete fault=0, RAM pairs 512/512, ADB polls 16/16, no Macintosh disks attached
+PASS diagnostic saved to simulated SD and guest held physical
+PASS inject FAIL stage=checksum fault=7, RAM pairs 512/512, ADB polls 16/16, no Macintosh disks attached
+PASS diagnostic saved to simulated SD and guest held inject
+PASS fixed first verified write block=2, the Finder is running
+PASS moved pinned mode refused
+PASS flat Solo selected: no physical SE bus, buscheck skipped, verified writable images=2, SYSTEM71.DSK verified=1 sector=2, the Finder is running
+PASS apple Apple_HFS first=64, verified=1 sector=66, the Finder is running
+PASS Apple disk first 64 sectors unchanged. HFS sector 2 changed.
+PASS bad SYSTEM71.DSK locked validation=-7, verified writable images=1
+PASS overlap SYSTEM71.DSK locked validation=-10, verified writable images=1
+PASS maplock locked APM permissions or overlap, verified writable images=0
+PASS mapoverlap locked APM permissions or overlap, verified writable images=0
+PASS ro verified writable images=0 policy=ro
+PASS mac.card=ro full virtual SD byte comparison
+PASS repeat extents=2, the Finder is running
+PASS early boot pi3-88.log Machine: Raspberry Pi 3 Model B
+PASS early boot fpi3-89.log Machine: Raspberry Pi 3 Model B
+PASS early boot zero-88.log Machine: Raspberry Pi Zero 2 W
+PASS early boot fzero-89.log Machine: Raspberry Pi Zero 2 W
